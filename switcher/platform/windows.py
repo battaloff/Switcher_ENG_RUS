@@ -157,6 +157,11 @@ class WindowsBackend(BaseBackend):
         self.save_bar_keys: dict[tuple[frozenset, int], int] = {}
         self.save_bar_press = None
         self._save_bar_held: set[int] = set()
+        # «Внести в CRM» (ctp_ui.py): F9 / Shift+F9 work only in an Explorer window, like the shop's F8;
+        # anywhere else the key is the program's own
+        self.explorer_keys: dict[tuple[frozenset, int], str] = {}   # (modifiers, key code) → action
+        self.explorer_press = None                                  # called with (action, Explorer window)
+        self._explorer_held: set[int] = set()
         self._refresh_layouts()
 
     def _refresh_layouts(self) -> None:
@@ -315,7 +320,8 @@ class WindowsBackend(BaseBackend):
                 self._foreign = True
                 self._foreign_input()
             return False
-        if (self.save_bar_dialog or self._save_bar_held) and self._save_bar_key(down, data.vkCode):
+        if ((self.save_bar_dialog or self._save_bar_held) and self._save_bar_key(down, data.vkCode)
+                or (self.explorer_keys or self._explorer_held) and self._explorer_key(down, data.vkCode)):
             listener = self._listeners[0] if self._listeners else None
             if listener is not None:
                 listener.suppress_event()  # raises: the key goes nowhere else
@@ -348,6 +354,37 @@ class WindowsBackend(BaseBackend):
             return True
         except Exception:
             log.exception("save bar hotkey failed")
+            return False
+
+    def _explorer_key(self, down: bool, vk: int) -> bool:
+        """A hotkey of «Внести в CRM» pressed in an Explorer window (runs it); True: keep the key from
+        everyone else.  Never raises: an error in the hook would stop the keyboard listener."""
+        try:
+            if not down:
+                if vk in self._explorer_held:
+                    self._explorer_held.discard(vk)
+                    return True
+                return False
+            keys = self.explorer_keys
+            if not any(code == vk for _, code in keys):
+                return False
+            action = keys.get((self._held_mods(), vk))
+            if action is None:
+                return False
+            from .win_explorer import is_explorer
+
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if not is_explorer(hwnd):
+                return False
+            if vk not in self._explorer_held:  # not again while the key repeats
+                self._explorer_held.add(vk)
+                press = self.explorer_press
+                if press is not None:
+                    threading.Thread(target=press, args=(action, hwnd), name="switcher-crm", daemon=True).start()
+                threading.Thread(target=self._mask_modifiers, name="switcher-mask", daemon=True).start()
+            return True
+        except Exception:
+            log.exception("Explorer hotkey failed")
             return False
 
     def _mask_modifiers(self) -> None:

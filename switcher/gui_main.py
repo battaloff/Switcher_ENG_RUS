@@ -182,10 +182,13 @@ def selftest(report: str | None = None) -> int:
         ui = Ui(state["app"])
         ui.open_settings(welcome=True)
         ui.root.update()
-        for tab in ("main", "keys", "snippets", "savebar", "docker", "ahk", "ahk_keys", "ai", "rules", "stats",
-                    "updates"):
+        for tab in ("main", "keys", "snippets", "savebar", "crm", "docker", "ahk", "ahk_keys", "ai", "rules",
+                    "stats", "updates"):
             ui.window.show(tab)
             ui.root.update()
+        ui.window.show("crm")
+        ui.window.crm_page.switch("Внесено")     # the list of what F9 entered (the profile's journal)
+        ui.root.update()
         ui.root.destroy()
 
     step("языковая модель", models)
@@ -217,9 +220,33 @@ def selftest(report: str | None = None) -> int:
         return (f"CorelDRAW на этом компьютере: {len(coreldocker.corel_targets())}, "
                 f"докеров из Docker Studio: {len(coreldocker.find_dockers())}")
 
+    def crm():
+        from pymysql import _auth
+
+        from . import (  # noqa: F401  (imported on demand)
+            ctp,
+            ctp_crm,
+            ctp_dialogs,
+            ctp_enter,
+            ctp_number,
+            ctp_reader,
+            ctp_run,
+            ctp_settings,
+            ctp_ui,
+        )
+        from .platform import win_explorer
+
+        assert _auth._have_cryptography, "PyMySQL without cryptography: no first login to MySQL 8"
+        assert ctp_reader.client_words("Nova tara1 - x") == ("nova", "tara")
+
+        selected = win_explorer.selected(0)
+        assert ctp.plates_of("745-605_4+k_x_y.pdf") == 5
+        return f"Проводник отвечает: {'да' if selected is None or isinstance(selected, list) else 'нет'}"
+
     if "app" in state:
         step("AutoHotkey", autohotkey)
         step("панель «Сохранить как»", save_bar)
+        step("«Внести в CRM»", crm)
         step("докер CorelDRAW", corel_docker)
         step("окно настроек", gui)
     text = "\n".join(lines) + f"\n{'SELFTEST OK' if ok else 'SELFTEST FAILED'}\n"

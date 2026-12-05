@@ -13,6 +13,7 @@ dependencies = [
     "pynput>=1.8",
     "anthropic>=1.0",
     "pyperclip>=1.8",
+    "PyMySQL[rsa]>=1.1",   # «Внести в CRM» reads the CRM's MySQL (rsa: its first login after a restart)
 ]
 
 [project.optional-dependencies]

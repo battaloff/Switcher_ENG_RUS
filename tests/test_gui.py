@@ -1,3 +1,4 @@
+import sys
 import threading
 import time
 
@@ -1065,3 +1066,182 @@ def test_a_docker_in_two_corels_is_changed_in_both(window, docker_folder, monkey
     window.undo_docker()
     for folder in (in_26, in_27):
         assert Docker(folder).look() == Look(4, 24, 7) and Docker(folder).options()["live"] is True
+
+
+def test_the_crm_page_keeps_folders_tables_and_keys(window):
+    from switcher.ctp_settings import parse_table
+    from switcher.secrets import reveal
+
+    window.show("crm")
+    ROOT.update()
+    page = window.crm_page
+    page.roots.insert("1.0", "\\\\nas\\share\\CtP\nZ:\\CtP\n\n")
+    page.tables["products"][0].insert("1.0", "1280-1160 = 1280 x 1060 - 0.30\n")
+    page.tables["clients"][0].insert("1.0", "acme panch = ACME LLC (city)\n")
+    page.special.insert("1.0", "REDO CO\n")
+    page.var_key.set("F10")
+    page.var_enabled.set(True)
+    page.var_copies.set("не вносить")
+    window.save()
+    c = window.app.saved[-1].ctp_crm
+    assert c.roots == ["\\\\nas\\share\\CtP", "Z:\\CtP"] and c.enabled
+    assert c.products == {"1280-1160": "1280 x 1060 - 0.30"} and c.clients == {"acme panch": "ACME LLC (city)"}
+    assert (c.hotkey, c.show_hotkey) == ("<f10>", "<shift>+<f10>")
+    assert c.copies == "refuse" and c.special_companies == ["REDO CO"]
+    assert (c.reader_host, c.reader_port, c.reader_user, c.reader_password) == ("", 3306, "reader", "")
+    assert c.counter == "" and not c.copy_names
+    page.var_counter.set(" Z:/counter.txt ")
+    page.var_copy_names.set(True)
+    window.save()
+    c = window.app.saved[-1].ctp_crm
+    assert c.counter == "Z:\\counter.txt" and c.copy_names
+    # the CRM's database: the password is kept encrypted, and an untouched field keeps it
+    page.var_reader_host.set(" 192.0.2.10 ")
+    page.var_reader_port.set("3307")
+    page.var_reader_password.set("s3cret")
+    window.save()
+    c = window.app.saved[-1].ctp_crm
+    assert (c.reader_host, c.reader_port) == ("192.0.2.10", 3307)
+    assert c.reader_password and "s3cret" not in c.reader_password and reveal(c.reader_password) == "s3cret"
+    window.config_copy = window.app.saved[-1]
+    page.var_reader_password.set("••••••••")
+    assert window.collect().ctp_crm.reader_password == c.reader_password
+    page.var_reader_port.set("33o7")
+    window.save()
+    assert window.errors and "порт" in str(window.errors[-1])
+    page.var_reader_port.set("3307")
+    assert parse_table("a = b = c\n\n x =y ", "t") == {"a": "b = c", "x": "y"}
+    with pytest.raises(ValueError, match="строка 1"):
+        parse_table("no equals sign", "t")
+    page.tables["burn_classes"][0].insert("1.0", "broken line\n")
+    window.save()
+    assert window.errors and "Формат → класс обжига" in str(window.errors[-1])
+    page.tables["burn_classes"][0].delete("1.0", "end")
+    # «Запоминать Н/П»: off unless switched on; its table takes only Н or П
+    assert not page.var_remember_payment.get()
+    page.var_remember_payment.set(True)
+    page.tables["payments"][0].insert("1.0", "acme panch = п\n")
+    window.save()
+    c = window.app.saved[-1].ctp_crm
+    assert c.remember_payment and c.payments == {"acme panch": "П"}
+    # the fuse's limits: 20 and 400 unless changed; out of bounds — a note next to the field, not saved
+    minute, _title, _bounds, note = page.limits["sends_a_minute"]
+    assert minute.get() == "20" and page.limits["sends_a_day"][0].get() == "400"
+    minute.set("150")
+    assert note.cget("text") == "можно от 2 до 100"
+    saved = len(window.app.saved)
+    window.save()
+    assert len(window.app.saved) == saved and "Строк в минуту с этого компьютера" in str(window.errors[-1])
+    minute.set("30")
+    assert note.cget("text") == ""
+    page.limits["sends_a_day"][0].set("1000")
+    window.save()
+    c = window.app.saved[-1].ctp_crm
+    assert (c.sends_a_minute, c.sends_a_day) == (30, 1000)
+
+
+def test_the_crm_login_is_kept_encrypted_and_checked(window):
+    window.show("crm")
+    ROOT.update()
+    page = window.crm_page
+    page.var_crm_url.set(" http://crm.example/programm/ ")
+    page.var_crm_login.set(" op ")
+    page.var_crm_password.set("pw1")
+    window.save()
+    c = window.app.saved[-1].ctp_crm
+    assert (c.crm_url, c.crm_login, reveal(c.crm_password)) == ("http://crm.example/programm/", "op", "pw1")
+    window.config_copy = window.app.saved[-1]
+    page.var_crm_password.set("••••••••")
+    assert window.collect().ctp_crm.crm_password == c.crm_password
+    page.check_login()                         # no «Чтение CRM»: the role of the login can't be seen
+    run_handed_over(window, lambda: "Чтение CRM" in page.login_status.cget("text"))
+    assert "Сначала заполните «Чтение CRM»" in page.login_status.cget("text")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the share's paths are Windows paths")
+def test_entered_folders_are_listed_and_moved(window, monkeypatch, tmp_path):
+    from switcher import ctp_dialogs
+    from switcher.ctp_enter import Journal
+
+    day = tmp_path / "2026" / "ДЕКАБРЬ" / "5.12.26"
+    done = day / "ГОТОВ" / "ACME   (id_00042)     8 pl"
+    done.mkdir(parents=True)
+    journal = Journal.of(window.app.profile)
+    rows = [{"what": "пластины", "product": "1030 x 790 - 0.30", "quantity": 8, "crm_row": 7, "summ": "372600",
+             "done": True}]
+    journal.add(order_id="00042", folder_before=str(day / "ACME     8 pl"), folder=str(day / done.name),
+                folder_done=str(done), number_given=True, pdfs_before=["a.pdf"], pdfs=["a (id_00042_01).pdf"],
+                company="ACME LLC", company_from="таблица настроек", payment="П", discount="10", rows=rows,
+                login="op")
+    monkeypatch.setattr(ctp_dialogs.messagebox, "askyesno", lambda *a, **k: True)
+    import datetime
+
+    journal.log("fuse", datetime.datetime(2026, 12, 5, 17, 40), text="сегодня с этого компьютера уже 399 строк")
+    window.show("crm")
+    page = window.crm_page
+    page.switch("Внесено")
+    ROOT.update()
+    assert page.done.fuse_note.startswith("Предохранитель выключал F9 05.12 17:40: сегодня")
+    entries = page.done.entries
+    assert [e.order_id for e in entries] == ["00042"]
+    page.done.back(entries[0])
+    run_handed_over(window, lambda: "Возвращена" in page.done.status.cget("text"))
+    assert (day / done.name).is_dir() and not done.exists()
+    assert not journal.recent()[0].folder_done
+    page.done.move(page.done.entries[0])
+    run_handed_over(window, lambda: "Перенесена" in page.done.status.cget("text"))
+    assert done.is_dir() and journal.recent()[0].folder_done == str(done)
+    page.done.search.insert(0, "nobody")
+    page.done.refresh()
+    assert page.done.entries == []
+    page.switch("Настройки")
+    ROOT.update()
+
+
+def test_whose_order_asks_for_the_company_and_payment(window):
+    from test_ctp import DAY, DAY_PATH, disk_with, settings
+    from test_ctp import ROOT as CTP_ROOT
+
+    from switcher.ctp import read_order
+    from switcher.ctp_dialogs import CompanyDialog
+    from switcher.ctp_run import plan
+
+    order = read_order(f"{DAY_PATH}\\ACME     4 pl", [CTP_ROOT],
+                       disk_with("ACME     4 pl", ["1030-790_4_acme panch_box.pdf"]), today=DAY)
+    p = plan(order, settings())
+    p.company_note, p.company_seen = "заказчика «acme panch» вносили на разные предприятия", ["OTHER CO"]
+    answers = []
+    dialog = CompanyDialog(ROOT, p, ["ACME LLC", "BETA ONE", "OTHER CO"], answers.append,
+                           payment_of=lambda company: "П", call=window.ui.call)
+    ROOT.update()
+    assert list(dialog.listbox.get(0, "end")) == ["OTHER CO", "ACME LLC"]       # the history's first
+    dialog.ok()
+    assert "Выберите предприятие" in dialog.problem.cget("text") and answers == []
+    dialog.search.insert(0, "beta")
+    dialog.refresh()
+    dialog._select(0)
+    run_handed_over(window, lambda: dialog.var_payment.get() == "П")         # as its last plate row
+    dialog.ok()
+    assert len(answers) == 1 and (answers[0].company, answers[0].payment, answers[0].remember) == (
+        "BETA ONE", "П", True)
+    p.company, p.payment_note = "ACME LLC", "у «ACME LLC» ещё нет строк-пластин в CRM"
+    dialog = CompanyDialog(ROOT, p, [], answers.append)
+    ROOT.update()
+    dialog.ok()
+    assert "Выберите Н или П" in dialog.problem.cget("text")
+    dialog.var_payment.set("Н")
+    dialog.ok()
+    assert (answers[-1].company, answers[-1].payment, answers[-1].remember) == ("ACME LLC", "Н", False)
+    dialog = CompanyDialog(ROOT, p, [], answers.append)
+    dialog.cancel()
+    assert answers[-1] is None
+    # «Запоминать Н/П» on: a kept Н/П is shown and the last plate row doesn't replace it
+    p.company, p.payment, p.payment_from, p.company_seen = None, "Н", "запомнено в настройках", []
+    dialog = CompanyDialog(ROOT, p, ["ACME LLC"], answers.append, payment_of=lambda company: "П",
+                           call=window.ui.call, remember_payment=True)
+    ROOT.update()
+    assert dialog.payment_note.cget("text") == "запомнено в настройках"
+    dialog._select(0)
+    ROOT.update()
+    dialog.ok()
+    assert (answers[-1].company, answers[-1].payment, answers[-1].remember) == ("ACME LLC", "Н", True)

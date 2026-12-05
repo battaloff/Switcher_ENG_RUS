@@ -238,6 +238,9 @@ class App:
         self.controller.enabled = config.enabled
         self.controller.hotkeys = {name: parse_hotkey(spec) for name, spec in vars(config.hotkeys).items() if spec}
         self.assistant = make_assistant(config)
+        crm_keys = getattr(self, "crm_keys", None)
+        if crm_keys is not None:
+            crm_keys.apply()
         self.controller.ai = self.assistant
 
     # -- AI review -----------------------------------------------------------
@@ -372,6 +375,9 @@ class App:
         from .savebar_ui import start_save_bar
 
         self.save_bar = start_save_bar(ui.root, self)  # Windows: buttons in «Сохранить как» dialogs
+        from .ctp_ui import start_crm_keys
+
+        self.crm_keys = start_crm_keys(ui, self)  # Windows: F9 / Shift+F9 on an order folder in Explorer
         try:
             tray.start()
             if self.profile.get_meta("update_to"):
