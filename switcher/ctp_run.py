@@ -174,6 +174,13 @@ def consult(p: Plan, reader: CrmReader, today: datetime.date) -> None:
     p.crm_read = True
 
 
+def key_off_note(settings: CtpCrm) -> str:
+    """Shift+F9 while entering is off says so first: an operator pressed F9 after it and nothing happened."""
+    key = settings.hotkey.strip().strip("<>").upper() or "F9"
+    return (f"{key} сейчас выключена и ничего не внесёт. Чтобы вносила, включите «Вносить по клавише» "
+            "в настройках Switcher (страница «Внести в CRM») и сохраните.")
+
+
 def describe(p: Plan) -> str:
     """What Shift+F9 shows: what F9 would do with the folder."""
     o = p.order

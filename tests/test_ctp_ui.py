@@ -108,6 +108,18 @@ def test_shift_f9_changes_nothing():
     assert not error and "ACME LLC" in text and w.form.posts == [] and FOLDER in w.day
 
 
+def test_shift_f9_says_first_that_f9_is_off():
+    # an operator saw what F9 would do, pressed F9 and nothing happened: «Вносить по клавише» was off
+    w = World()
+    s = Screen(w)
+    s.press("show")
+    assert s.windows[0][0].startswith("F9 сейчас выключена") and "«Вносить по клавише»" in s.windows[0][0]
+    w = World(enabled=True)
+    s = Screen(w)
+    s.press("show")
+    assert "выключена" not in s.windows[0][0] and s.windows[0][0].startswith("Папка:")
+
+
 def test_f9_never_enters_without_reading_the_crm():
     s = Screen(World())
     s.keys.reader = None

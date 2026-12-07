@@ -88,7 +88,10 @@ class CrmKeys:
             return
         if action == "show":
             log.info("CRM show: %s", plan.order.path)
-            self.show_window(ctp_run.describe(plan), title=f"{TITLE} — что сделает F9")
+            text = ctp_run.describe(plan)
+            if not settings.enabled:
+                text = ctp_run.key_off_note(settings) + "\n\n" + text
+            self.show_window(text, title=f"{TITLE} — что сделает F9")
             return
         self._enter(path, settings, p)
 
