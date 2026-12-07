@@ -182,6 +182,31 @@ def test_only_inside_the_main_folder_and_in_the_root_of_a_day():
         ctp.read_order(f"{DAY_PATH}\\ACME     4 pl\\PDF", [ROOT], disk, today=DAY)
 
 
+@pytest.mark.parametrize("set_in_settings", [
+    ROOT + r"\2026", ROOT + r"\2026\\", ROOT + r"\2026\ДЕКАБРЬ", ROOT + r"\2026\CЕНТЯБРЬ", DAY_PATH,
+])
+def test_a_year_month_or_day_folder_in_the_settings_works_as_the_main_folder(set_in_settings):
+    # an operator set «…\2026» as the main folder: every order folder of a day was refused as «папка года,
+    # месяца или дня», and a folder in «готов» as not in a day folder
+    disk = disk_with("ACME     4 pl", ["745-605_4_acme_x.pdf"])
+    order = ctp.read_order(f"{DAY_PATH}\\ACME     4 pl", [set_in_settings], disk, today=DAY)
+    assert order.plates == 4 and order.location.root == ROOT and order.location.day_path == DAY_PATH
+    with pytest.raises(Refusal, match="папка года, месяца или дня"):
+        ctp.read_order(DAY_PATH, [set_in_settings], disk, today=DAY)
+    with pytest.raises(Refusal, match="уже в «ГОТОВ»"):
+        ctp.read_order(f"{DAY_PATH}\\ГОТОВ\\ACME     4 pl", [set_in_settings], disk, today=DAY)
+
+
+def test_main_folder_is_above_the_year_only_when_the_names_say_so():
+    assert ctp.main_folder(r"\\nas\f\CtP\2026") == r"\\nas\f\CtP"
+    assert ctp.main_folder(r"\\nas\f\CtP\2026\ДЕКАБРЬ\7.12.26") == r"\\nas\f\CtP"
+    assert ctp.main_folder(r"D:\2026") == "D:"
+    # a folder below a year that is not a month, or a month without a day after it: the folder as set
+    assert ctp.main_folder(r"\\nas\f\2026\CtP out") == r"\\nas\f\2026\CtP out"
+    assert ctp.main_folder(r"\\nas\f\2026\ДЕКАБРЬ\CtP") == r"\\nas\f\2026\ДЕКАБРЬ\CtP"
+    assert ctp.main_folder(ROOT) == ROOT
+
+
 def test_case_and_slashes_of_the_main_folder_do_not_matter():
     disk = disk_with("ACME     4 pl", ["745-605_4_acme_x.pdf"])
     order = ctp.read_order(f"{DAY_PATH.upper()}\\ACME     4 pl", [ROOT.lower() + "\\"], disk, today=DAY)

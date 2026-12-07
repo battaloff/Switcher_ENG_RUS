@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import sys
 import threading
 import time
@@ -36,6 +35,7 @@ from .ctp import (
     Order,
     Refusal,
     join,
+    month_of,
     split,
 )
 
@@ -146,18 +146,6 @@ def open_counter(path: str, sleep: Callable[[float], None] = time.sleep) -> Iter
 
 
 # --- the highest number already given -----------------------------------------------------------------
-
-_LOOKALIKE = str.maketrans("ABCEHKMOPTXY", "АВСЕНКМОРТХУ")   # «CЕНТЯБРЬ» with a Latin C
-MONTHS = [re.compile(p) for p in (r"январ", r"феврал", r"март", r"апрел", r"ма[йя]", r"июн", r"июл", r"август",
-                                  r"сентябр", r"октябр", r"ноябр", r"декабр")]
-
-
-def month_of(name: str) -> int | None:
-    """«ДЕКАБРЬ» → 12, «CЕНТЯБРЬ» (Latin C) → 9; None if it is not a month."""
-    text = name.upper().translate(_LOOKALIKE).casefold()
-    found = [i for i, p in enumerate(MONTHS, 1) if p.search(text)]
-    return found[0] if len(found) == 1 else None
-
 
 def _ids_in(path: str, disk: Disk, depth: int = 3) -> tuple[int, str]:
     """The highest folder number in a day (its root, ГОТОВ, ГОТОВ\\НА МАШИНАХ, НЕ ГОТОВ)."""

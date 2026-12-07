@@ -77,12 +77,13 @@ class CrmKeys:
     def _press(self, action: str, hwnd: int) -> None:
         p = self.platform or _ThisPc()
         settings = self.app.config.ctp_crm
+        path = None
         try:
             path = ctp_run.pick(p.selected(hwnd), p.is_folder, p.network_path)
             if action == "show":
-                plan = ctp_run.preview(path, settings, p.disk(), reader=self.reader)
+                plan = ctp_run.preview(path, settings, p.disk(), today=p.today(), reader=self.reader)
         except Refusal as refusal:
-            log.info("CRM %s: refused: %s", action, refusal)
+            log.info("CRM %s: refused: %s (folder: %s)", action, refusal, path or "-")
             self.show_window(str(refusal), error=True)
             return
         if action == "show":

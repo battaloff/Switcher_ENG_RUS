@@ -40,6 +40,17 @@ NOT_DONE = re.compile(r"^\s*не\s*готов\s*$", re.IGNORECASE)
 ON_PRESS = re.compile(r"^\s*на\s*ма[шщ]инах\s*$", re.IGNORECASE)
 DONE_NAME = "ГОТОВ"
 
+_LOOKALIKE = str.maketrans("ABCEHKMOPTXY", "АВСЕНКМОРТХУ")   # «CЕНТЯБРЬ» with a Latin C
+MONTHS = [re.compile(p) for p in (r"январ", r"феврал", r"март", r"апрел", r"ма[йя]", r"июн", r"июл", r"август",
+                                  r"сентябр", r"октябр", r"ноябр", r"декабр")]
+
+
+def month_of(name: str) -> int | None:
+    """«ДЕКАБРЬ» → 12, «CЕНТЯБРЬ» (Latin C) → 9; None if it is not a month."""
+    text = name.upper().translate(_LOOKALIKE).casefold()
+    found = [i for i, p in enumerate(MONTHS, 1) if p.search(text)]
+    return found[0] if len(found) == 1 else None
+
 # --- the plates in a file: F8's TokenValue / PartValue, word for word -------------------------------
 
 INKS = "cmykpсмукр"                                            # c m y k p, and the same keys on the Russian layout
@@ -252,10 +263,25 @@ def _norm_root(root: str) -> str:
     return root.strip().rstrip("\\").replace("/", "\\")
 
 
+def main_folder(root: str) -> str:
+    """The main CtP folder of a folder set in the settings.  Operators pick the folder they work in —
+    the year («…\\2026»), its month («…\\2026\\ДЕКАБРЬ») or a day («…\\2026\\ДЕКАБРЬ\\7.12.26»); the main
+    folder is the one above the year, so that the next month and the next year are in it too."""
+    names = root.split("\\")
+    for back, looks_right in ((1, lambda rest: True),
+                              (2, lambda rest: month_of(rest[0]) is not None),
+                              (3, lambda rest: month_of(rest[0]) is not None and DAY.match(rest[1].strip()))):
+        above = "\\".join(names[:-back])
+        if len(names) > back and above.strip("\\") and YEAR.match(names[-back].strip()) \
+                and looks_right(names[-back + 1:]):
+            return above
+    return root
+
+
 def locate(path: str, roots: Iterable[str]) -> Location:
     """Where the selected folder is; Refusal unless it is an order folder in the root of a day."""
     path = path.rstrip("\\")
-    roots = [_norm_root(r) for r in roots if r and r.strip()]
+    roots = [main_folder(_norm_root(r)) for r in roots if r and r.strip()]
     if not roots:
         raise Refusal("Не задана основная папка CtP: укажите её в настройках Switcher (страница «Внести в CRM»).")
     for root in roots:
