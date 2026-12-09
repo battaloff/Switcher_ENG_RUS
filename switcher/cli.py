@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 
 from .config import load_config
@@ -221,6 +222,43 @@ def cmd_gui(args, config) -> int:
     return gui_main([])
 
 
+def cmd_crm(args, config) -> int:
+    """What Shift+F9 would show for an order folder — without the keyboard hook; changes nothing."""
+    import datetime
+
+    from . import ctp_run
+    from .ctp import LocalDisk, Refusal
+    from .ctp_reader import Reader
+
+    settings = config.ctp_crm
+    if args.root:
+        settings.roots = list(args.root)
+    if args.reader:
+        host, _, port = args.reader.partition(":")
+        settings.reader_host, settings.reader_port = host, int(port or 3306)
+        if os.environ.get("CRM_READER_PASSWORD"):
+            from . import secrets
+
+            settings.reader_password = secrets.protect(os.environ["CRM_READER_PASSWORD"])
+    if args.today:
+        today = datetime.datetime.strptime(args.today, "%d.%m.%Y").date()
+    else:
+        today = None
+    path = args.folder
+    if sys.platform == "win32":
+        from .platform.win_explorer import network_path
+
+        path = network_path(path)
+    reader = Reader(settings) if settings.reader_host.strip() else None
+    try:
+        plan = ctp_run.preview(path, settings, LocalDisk(), today=today, reader=reader)
+    except Refusal as refusal:
+        print(f"Отказ: {refusal}")
+        return 2
+    print(ctp_run.describe(plan))
+    return 0
+
+
 def cmd_autostart(args, config) -> int:
     from . import autostart
 
@@ -284,6 +322,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("state", choices=["on", "off"])
     p.set_defaults(func=cmd_autostart)
     sub.add_parser("doctor", help="проверить окружение").set_defaults(func=cmd_doctor)
+    p = sub.add_parser("crm", help="«Внести в CRM»: что F9 сделает с папкой заказа (ничего не меняя)")
+    p.add_argument("folder", help="папка заказа")
+    p.add_argument("--root", action="append", help="основная папка CtP (вместо той, что в настройках)")
+    p.add_argument("--today", help="считать сегодняшним этот день (ДД.ММ.ГГГГ)")
+    p.add_argument("--reader", metavar="АДРЕС:ПОРТ",
+                   help="база CRM для чтения (вместо той, что в настройках; пароль — в CRM_READER_PASSWORD)")
+    p.set_defaults(func=cmd_crm)
     return parser
 
 

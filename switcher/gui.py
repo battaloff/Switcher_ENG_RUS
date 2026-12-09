@@ -277,7 +277,7 @@ def _logo_image():
 
 class SettingsWindow(ctk.CTkToplevel):
     PAGES = (("main", "Основное"), ("keys", "Горячие клавиши"), ("snippets", "Дописывание"),
-             ("savebar", "Сохранить как"), ("docker", "Докер Corel"), ("ahk", "AutoHotkey"),
+             ("savebar", "Сохранить как"), ("crm", "Внести в CRM"), ("docker", "Докер Corel"), ("ahk", "AutoHotkey"),
              ("ahk_keys", "Клавиши AHK"), ("ai", "Claude (ИИ)"), ("rules", "Правила"), ("stats", "Что я о вас знаю"),
              ("updates", "Обновления"))
 
@@ -343,6 +343,7 @@ class SettingsWindow(ctk.CTkToplevel):
             "keys": self._keys_tab(),
             "snippets": self._snippets_tab(),
             "savebar": self._savebar_tab(),
+            "crm": self._crm_tab(),
             "docker": self._docker_tab(),
             "ahk": self._ahk_tab(),
             "ahk_keys": self._ahk_keys_tab(),
@@ -417,6 +418,8 @@ class SettingsWindow(ctk.CTkToplevel):
             self.refresh_stats()
         if tab == "docker" and not self._docker_looked:
             self.refresh_docker()
+        if tab == "crm" and self.crm_page.var_view.get() == "Внесено":
+            self.crm_page.done.refresh()
         if tab == "ahk":
             self.refresh_ahk()
         if tab == "ahk_keys":
@@ -783,6 +786,12 @@ class SettingsWindow(ctk.CTkToplevel):
         self._button(actions, "Удалить", self.remove_save_button, danger=True).pack(side="right")
         self.refresh_save_buttons()
         return page
+
+    def _crm_tab(self):
+        from .ctp_settings import CrmPage
+
+        self.crm_page = CrmPage(self)
+        return self.crm_page.page
 
     def _show_bar_gap(self) -> None:
         self.bar_gap_label.configure(text=f"{int(self.var_bar_gap.get())} точек")
@@ -2112,6 +2121,7 @@ class SettingsWindow(ctk.CTkToplevel):
         new.save_bar.notifications = self.var_bar_notify.get()
         new.save_bar.gap = int(self.var_bar_gap.get())
         new.save_bar.place = next((k for k, v in SAVE_BAR_PLACES.items() if v == self.bar_place.get()), "inside")
+        self.crm_page.collect(new)
         key = self._entered_key()
         if key is not None:
             new.ai.api_key = protect(key)

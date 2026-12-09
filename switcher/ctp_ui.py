@@ -1,0 +1,315 @@
+"""«Внести в CRM» on screen: F9 / Shift+F9 in Explorer, the answer windows and the tip at the cursor.
+
+The keyboard hook (platform/windows.py) calls ``press`` on a thread of its own when the key is
+pressed in an Explorer window; the work (reading the folder, the share, the CRM) runs there, and
+only showing the answer goes to the Tk thread (``Ui.call``).
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import os
+import sys
+import threading
+import tkinter as tk
+from collections.abc import Callable
+
+import customtkinter as ctk
+
+from . import ctp_enter, ctp_number, ctp_run
+from .ctp import LocalDisk, Refusal, long_path
+from .ctp_crm import Crm
+from .ctp_reader import Reader
+
+log = logging.getLogger(__name__)
+
+TITLE = "Внести в CRM"
+TIP_SECONDS = 4.5
+ASK_MINUTES = 15            # «Чей это заказ?» left open longer: the press gives up (nothing changed yet)
+
+
+class CrmKeys:
+    def __init__(self, app, ui, platform=None):
+        self.app, self.ui = app, ui
+        self._busy = threading.Lock()
+        self.tip: tk.Toplevel | None = None
+        self._tip_after = None
+        self.windows: list = []
+        self.reader: Reader | None = None
+        self.crm: Crm | None = None
+        self._checked: datetime.date | None = None
+        self._journal: ctp_enter.Journal | None = None
+        self.platform = platform        # tests: what Explorer and the share are (default: this PC's)
+
+    def start(self) -> None:
+        self.app.backend.explorer_press = self.press
+        self.apply()
+
+    def apply(self) -> None:
+        """The keys of the current settings (called again when they change)."""
+        settings = self.app.config.ctp_crm
+        self.app.backend.explorer_keys = ctp_run.explorer_keys(settings)
+        # a new reader with the new settings (its cache of the history goes with the old one)
+        self.reader = Reader(settings) if settings.reader_host.strip() else None
+        self.crm = Crm(settings)
+        self._checked = None            # the login and the CRM's form are checked again before the next press
+
+    def journal(self) -> ctp_enter.Journal:
+        if self._journal is None:
+            self._journal = ctp_enter.Journal.of(self.app.profile)
+        return self._journal
+
+    # -- a press (its own thread) -----------------------------------------------------------------
+
+    def press(self, action: str, hwnd: int) -> None:
+        if not self._busy.acquire(blocking=False):
+            self.show_tip("Вношу…  подождите")
+            return
+        try:
+            self._press(action, hwnd)
+        except Exception as exc:
+            log.exception("«Внести в CRM» failed")
+            self.show_window(f"Не получилось: {exc}", error=True)
+        finally:
+            self._busy.release()
+
+    def _press(self, action: str, hwnd: int) -> None:
+        p = self.platform or _ThisPc()
+        settings = self.app.config.ctp_crm
+        path = None
+        try:
+            path = ctp_run.pick(p.selected(hwnd), p.is_folder, p.network_path)
+            if action == "show":
+                plan = ctp_run.preview(path, settings, p.disk(), today=p.today(), reader=self.reader)
+        except Refusal as refusal:
+            log.info("CRM %s: refused: %s (folder: %s)", action, refusal, path or "-")
+            self.show_window(str(refusal), error=True)
+            return
+        if action == "show":
+            log.info("CRM show: %s", plan.order.path)
+            text = ctp_run.describe(plan)
+            if not settings.enabled:
+                text = ctp_run.key_off_note(settings) + "\n\n" + text
+            self.show_window(text, title=f"{TITLE} — что сделает F9")
+            return
+        self._enter(path, settings, p)
+
+    def _enter(self, path: str, settings, p) -> None:
+        """F9: the whole press (ctp_enter.enter); its answer — the tip, or a window to close."""
+        log.info("CRM enter: %s", path)
+        self.show_tip("Вношу…")
+        try:
+            if self.reader is None:
+                raise Refusal("Не заполнено «Чтение CRM» в настройках Switcher: без проверки «уже внесено» F9 "
+                              "не вносит.")
+            today = p.today()
+            if self._checked != today:      # once a day and after the settings change
+                self.crm.check(self.reader)
+                self._checked = today
+            result = ctp_enter.enter(path, settings, p.disk(), p.files(), self.reader, self.crm, self.journal(),
+                                     today=today, ask=self.ask, counter=p.counter(settings), renamed=p.renamed,
+                                     changed=p.changed, make_dir=p.make_dir)
+        except ctp_enter.Fuse as fuse:
+            log.warning("CRM enter: the fuse switched F9 off: %s", fuse)
+            self.app.backend.explorer_keys = ctp_run.explorer_keys(settings)    # F9 is an ordinary key again
+            self.ui.call(self._fuse_off)
+            self.show_window(str(fuse), error=True)
+            return
+        except ctp_enter.NotMoved as not_moved:
+            entry = not_moved.entry         # (the name «not_moved» is gone once the block ends)
+            log.info("CRM enter: entered before, not moved: %s", entry.folder)
+            self.show_window(str(not_moved), error=True, actions=[("Перенести в ГОТОВ",
+                                                                   lambda: self.finish(entry, p))])
+            return
+        except Refusal as refusal:
+            log.info("CRM enter: refused: %s", refusal)
+            self.show_window(str(refusal), error=True)
+            return
+        log.info("CRM enter: %s", result.summary().replace("\n", " / "))
+        if result.remembered:
+            self.ui.call(self._save_settings)
+        if settings.copy_names:
+            text = ctp_number.clipboard_text(result.plan.order)
+            self.ui.call(lambda: self._copy(text))
+        if result.left:
+            self.show_window(result.summary(), error=True, actions=[("Перенести в ГОТОВ",
+                                                                     lambda: self.finish(result.entry, p))])
+        else:
+            self.show_tip(result.summary())
+
+    def ask(self, plan, companies: list[str]) -> ctp_enter.Choice | None:
+        """«Чей это заказ?» on the Tk thread; the press waits for the answer (nothing is changed yet)."""
+        from .ctp_dialogs import CompanyDialog
+
+        answer: dict = {}
+        answered = threading.Event()
+
+        def reply(choice):
+            answer["choice"] = choice
+            answered.set()
+
+        def show():
+            answer["dialog"] = CompanyDialog(self.ui.root, plan, companies, reply, payment_of=self.reader.payment,
+                                             call=self.ui.call,
+                                             remember_payment=self.app.config.ctp_crm.remember_payment)
+
+        self.ui.call(show)
+        if not answered.wait(ASK_MINUTES * 60):
+            self.ui.call(lambda: answer.get("dialog") and answer["dialog"].close())
+            return None
+        return answer.get("choice")
+
+    def finish(self, entry, p) -> None:
+        """«Перенести в ГОТОВ» from a window (the Tk thread): the move runs on its own thread."""
+        def work():
+            try:
+                target = ctp_enter.finish_move(entry, p.disk(), p.files(), self.journal(), p.make_dir, p.renamed)
+                log.info("CRM: moved to %s", target)
+                self.show_tip("Перенесена в «ГОТОВ».")
+            except Refusal as refusal:
+                self.show_window(str(refusal), error=True)
+
+        self.in_background(work)
+
+    @staticmethod
+    def in_background(work: Callable[[], None]) -> None:
+        threading.Thread(target=work, daemon=True).start()
+
+    def _save_settings(self) -> None:
+        """The settings' table learnt a client (the operator's answer, «запомнить»)."""
+        from .paths import config_path
+
+        try:
+            self.app.config.save(config_path())
+        except OSError:
+            log.exception("could not save the settings")
+
+    def _fuse_off(self) -> None:
+        """The fuse switched F9 off: saved, and an open settings window must not switch it back on."""
+        self._save_settings()
+        window = getattr(self.ui, "window", None)
+        try:
+            if window is not None and window.winfo_exists():
+                window.crm_page.var_enabled.set(False)
+                window.config_copy.ctp_crm.enabled = False
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _copy(self, text: str) -> None:
+        self.ui.root.clipboard_clear()
+        self.ui.root.clipboard_append(text)
+
+    # -- on screen ---------------------------------------------------------------------------------
+
+    def show_window(self, text: str, title: str = TITLE, error: bool = False,
+                    actions: list[tuple[str, Callable[[], None]]] = ()) -> None:
+        """A window the operator closes; ``actions``: buttons (label, what it does — then the window closes)."""
+        self.ui.call(lambda: self._window(text, title, error, list(actions)))
+
+    def show_tip(self, text: str) -> None:
+        self.ui.call(lambda: self._tip(text))
+
+    def _window(self, text: str, title: str, error: bool, actions=()) -> None:
+        from .gui import CARD_BG, DANGER, TEXT, _set_icon
+
+        dark = int(ctk.get_appearance_mode() == "Dark")
+        win = ctk.CTkToplevel(self.ui.root)
+        _set_icon(win)
+        win.title(title)
+        win.attributes("-topmost", True)
+        lines = text.split("\n")
+        width = min(110, max(48, max(len(line) for line in lines) + 2))
+        height = min(30, max(4, len(lines) + 1))
+        box = tk.Text(win, wrap="word", width=width, height=height, borderwidth=0, padx=12, pady=10,
+                      font=("Segoe UI", 10) if sys.platform == "win32" else None)
+        box.insert("1.0", text)
+        box.configure(state="disabled", foreground=(DANGER if error else TEXT)[dark], background=CARD_BG[dark])
+        box.pack(fill="both", expand=True, padx=8, pady=(8, 0))
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=10)
+
+        def copy():
+            win.clipboard_clear()
+            win.clipboard_append(text)
+
+        def close(_event=None):
+            win.destroy()
+
+        ctk.CTkButton(row, text="Закрыть", width=110, command=close).pack(side="right")
+        ctk.CTkButton(row, text="Копировать", width=110, fg_color="transparent", border_width=1,
+                      text_color=TEXT, command=copy).pack(side="right", padx=8)
+        for label, action in actions:
+            def run(action=action):
+                close()
+                action()
+
+            ctk.CTkButton(row, text=label, width=150, command=run).pack(side="left")
+        win.bind("<Escape>", close)
+        win.bind("<Return>", close)
+        win.after(50, lambda: (win.lift(), win.focus_force()))
+
+    def _tip(self, text: str) -> None:
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except tk.TclError:
+                pass
+        tip = tk.Toplevel(self.ui.root)
+        tip.overrideredirect(True)
+        tip.attributes("-topmost", True)
+        tk.Label(tip, text=text, justify="left", background="#FFFFE1", foreground="#1B1B1B", borderwidth=1,
+                 relief="solid", padx=8, pady=4, font=("Segoe UI", 10) if sys.platform == "win32" else None).pack()
+        x, y = tip.winfo_pointerxy()
+        tip.geometry(f"+{x + 16}+{y + 20}")
+        self.tip = tip
+        if self._tip_after is not None:
+            try:
+                self.ui.root.after_cancel(self._tip_after)
+            except tk.TclError:
+                pass
+        self._tip_after = self.ui.root.after(int(TIP_SECONDS * 1000), lambda: tip.destroy() if tip.winfo_exists() else None)
+
+
+class _ThisPc:
+    """Explorer and the share of this computer (Windows)."""
+
+    def __init__(self):
+        from .platform import win_explorer
+
+        self.selected, self.is_folder = win_explorer.selected, win_explorer.is_folder
+        self.network_path = win_explorer.network_path
+        self.renamed, self.changed = win_explorer.renamed, win_explorer.changed
+
+    @staticmethod
+    def disk():
+        return LocalDisk()
+
+    @staticmethod
+    def files():
+        return ctp_number.LocalFiles()
+
+    @staticmethod
+    def make_dir(path: str) -> None:
+        os.makedirs(long_path(path), exist_ok=True)
+
+    @staticmethod
+    def counter(settings):
+        return None                 # ctp_enter opens the settings' counter file
+
+    @staticmethod
+    def today() -> datetime.date:
+        return datetime.date.today()
+
+
+def start_crm_keys(ui, app) -> CrmKeys | None:
+    """F9 / Shift+F9 in Explorer (Windows only)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        keys = CrmKeys(app, ui)
+        keys.start()
+        return keys
+    except Exception:
+        log.exception("could not start «Внести в CRM»")
+        return None

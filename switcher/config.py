@@ -69,6 +69,41 @@ class CorelDocker:
 
 
 @dataclass
+class CtpCrm:
+    """«Внести в CRM»: F9 on an order folder in Explorer gives it its number like the shop's F7, enters
+    it into the shop's CRM and moves it into ГОТОВ (ctp.py, ctp_run.py).  Addresses, folders, logins and
+    the tables are the user's own: empty here."""
+    enabled: bool = False              # F9 enters orders; off: only Shift+F9 (show what F9 would do)
+    hotkey: str = "<f9>"
+    show_hotkey: str = "<shift>+<f9>"
+    roots: list[str] = field(default_factory=list)   # the main CtP folders; nothing works without one
+    counter: str = ""                  # the file with the next order number (F7's counter.txt)
+    copy_names: bool = False           # also copy the PDF names to the clipboard, as F7 does
+    crm_url: str = ""                  # …/programm/
+    crm_login: str = ""
+    crm_password: str = ""             # encrypted (secrets.protect)
+    reader_host: str = ""              # the CRM's MySQL, a user that may only SELECT
+    reader_port: int = 3306
+    reader_user: str = "reader"
+    reader_password: str = ""          # encrypted
+    reader_database: str = "ptd"
+    products: dict[str, str] = field(default_factory=dict)       # start of a PDF name → CRM product
+    burn_classes: dict[str, str] = field(default_factory=dict)   # format → burning class (А1, А2, А3, В0)
+    clients: dict[str, str] = field(default_factory=dict)        # client in PDF names → CRM company
+    special_companies: list[str] = field(default_factory=list)   # only from the table or the operator
+    copies: str = "count"              # «… — копия.pdf»: "count" as one more set, "refuse"
+    past_days: bool = False            # enter folders of other days too (the CRM dates the row today)
+    move_to_done: bool = True          # move the folder into <day>\ГОТОВ once the CRM has it
+    # Н/П is the company's last plate row every time (the owner's decision); on: «запомнить» in «Чей это
+    # заказ?» also keeps the client's Н/П and a kept one comes first.  Off: kept ones are not used.
+    remember_payment: bool = False
+    payments: dict[str, str] = field(default_factory=dict)       # client in PDF names → «Н» / «П»
+    # the fuse: rows this PC may send a minute / a day (ctp_enter.MINUTE_LIMITS, DAY_LIMITS: the hard bounds)
+    sends_a_minute: int = 20
+    sends_a_day: int = 400
+
+
+@dataclass
 class Config:
     enabled: bool = True
     auto_switch: bool = True
@@ -106,6 +141,7 @@ class Config:
     updates: Updates = field(default_factory=Updates)
     save_bar: SaveBar = field(default_factory=SaveBar)
     corel_docker: CorelDocker = field(default_factory=CorelDocker)
+    ctp_crm: CtpCrm = field(default_factory=CtpCrm)
     config_version: int = 1           # bumped when an update has to adjust saved settings
 
     def to_dict(self) -> dict[str, Any]:
