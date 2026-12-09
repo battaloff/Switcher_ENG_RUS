@@ -13,6 +13,7 @@ from .coreldocker import (
     COLUMNS,
     DEFAULT_COLOR,
     FONTS,
+    GUIDE_LAYER,
     HEIGHTS,
     Look,
     Preset,
@@ -26,6 +27,8 @@ from .savebar import darker, normal_color
 
 ADD_TITLE, EXACT_TITLE = "Прибавить к текущей", "Задать ровно"
 SWATCHES = 16  # how many colours fit in the row
+GUIDE_NOTE = ("Этот слой не печатается и не попадает в PDF: синяя направляющая не выйдет на форме. Кнопки тогда "
+              "работают кодом самой панели, без макросов VBA.")
 HEAVY_NOTE = ("Если CorelDRAW подвисает, когда открываете или закрываете докер или правите документ, выключите "
               "оба пункта: кнопки размеров работают и без них.")
 CHECKS_NOTE = ("PANTONE и OLE докер узнаёт у макроса старого докера myScripts, если тот есть в этом CorelDRAW, — "
@@ -304,7 +307,9 @@ class LookDialog(ctk.CTkToplevel):
         _set_icon(self)
         self.title("Вид и проверки докера — Switcher")
         checks = (options or {}).get("checks")
-        self.geometry("560x" + ("600" if options is None else "700" if checks is None else "790"))
+        guide = (options or {}).get("guide_layer")
+        height = 600 if options is None else 700 if checks is None else 790
+        self.geometry(f"560x{height + (80 if guide is not None else 0)}")
         self.resizable(False, False)
         self.on_done = on_done
         self.samples = samples[:8] or [Preset("510×+32", subtitle="→26mm")]
@@ -329,6 +334,14 @@ class LookDialog(ctk.CTkToplevel):
             self._changed(key, unit, draw=False)
         self.switches = options is not None
         options = options or {}
+        # where a button puts its guideline: on the Guides layer it was printed in some files
+        self.guide_layer = tk.BooleanVar(value=bool(guide))
+        self.guide_shown = guide is not None
+        if self.guide_shown:
+            ctk.CTkCheckBox(self, text=f"Направляющая — на своём слое «{GUIDE_LAYER}»", variable=self.guide_layer,
+                            font=bold).pack(fill="x", padx=18, pady=(18, 0))
+            ctk.CTkLabel(self, text=GUIDE_NOTE, font=small, text_color=MUTED, anchor="w", justify="left",
+                         wraplength=490).pack(fill="x", padx=(46, 18), pady=(2, 0))
         self.audit = tk.BooleanVar(value=bool(options.get("audit")))
         self.live = tk.BooleanVar(value=bool(options.get("live")))
         self.on_open = tk.BooleanVar(value=options.get("on_open", True) is not False)
@@ -384,7 +397,8 @@ class LookDialog(ctk.CTkToplevel):
         """The document check as set here, the way ``Docker.save_look`` takes it."""
         return {"audit": self.audit.get(), "live": self.live.get(),
                 "on_open": self.on_open.get() if self.checks else None,
-                "checks": {key: value.get() for key, value in self.checks.items()} if self.checks else None}
+                "checks": {key: value.get() for key, value in self.checks.items()} if self.checks else None,
+                "guide_layer": self.guide_layer.get() if self.guide_shown else None}
 
     def _audit_switched(self) -> None:
         state = "normal" if self.audit.get() else "disabled"

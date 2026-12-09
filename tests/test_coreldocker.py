@@ -68,6 +68,13 @@ def test_buttons_are_read_in_the_order_the_docker_draws_them(docker):
     assert second.what() == "ширина 510 · высота +32 · направляющая 26 мм"
 
 
+def guide_on_the_guides_layer(docker):
+    """The docker as it was before 0.8.6: the guideline on the Guides layer, the buttons' macros kept."""
+    from switcher.coreldocker import Look
+
+    docker.save_look(Look(), {"guide_layer": False})
+
+
 def test_saving_without_changes_keeps_the_docker_as_it_is(docker):
     before_page = docker.page.read_text(encoding="utf-8")
     before = {p["id"]: p for p in page_presets(docker)}
@@ -76,12 +83,14 @@ def test_saving_without_changes_keeps_the_docker_as_it_is(docker):
     after_page = docker.page.read_text(encoding="utf-8")
     config, begin, end = find_config(after_page)
     assert [p["id"] for p in config["presets"]] == ["a1", "b2", "d4", "c3"]
-    assert all(before[p["id"]] == p for p in config["presets"])  # every key and value, the macros' names too
+    # every key and value; the macros' names are gone: a macro puts the guideline onto the Guides layer,
+    # and it goes onto a layer of its own now, which the page's code does
+    assert all({**before[p["id"]], "generatedMacroName": ""} == p for p in config["presets"])
     assert {k: v for k, v in config.items() if k != "presets"} == {
         "name": "POLITEXT", "macroProjectName": "Politext", "generateVbaMacros": True, "minimumCorelVersion": 25,
         "columns": 4, "showDocumentInfo": True, "enableLiveUpdates": True, "showDocumentAudit": True}
-    # outside the list of buttons only Switcher's fixes: the guideline's colour (the macros make it blue)
-    # and the version of CorelDRAW asked once
+    # outside the list of buttons only Switcher's fixes: the guideline's colour (the macros make it blue),
+    # its own layer, and the version of CorelDRAW asked once
     old_begin, old_end = find_config(before_page)[1:]
     assert after_page[:begin] == before_page[:old_begin]
     assert after_page[end:] == coreldocker.improved(before_page)[old_end:]
@@ -101,6 +110,7 @@ def test_saving_without_changes_keeps_the_docker_as_it_is(docker):
 
 def test_a_button_with_new_numbers_runs_without_its_macro(docker):
     """A macro has its numbers compiled in: the page's own code does the work for a changed button."""
+    guide_on_the_guides_layer(docker)
     presets = docker.load()
     presets[1] = dataclasses.replace(presets[1], height=34, title=auto_title(510, 34, False))  # 510×+32 → +34
     presets[0] = dataclasses.replace(presets[0], title="A2", color="#FF8040", subtitle="")  # the look only
@@ -115,6 +125,7 @@ def test_a_button_with_new_numbers_runs_without_its_macro(docker):
 
 def test_without_the_macros_text_untouched_buttons_keep_their_macros(tmp_path):
     docker = Docker(make_docker(tmp_path, macros=False), backups=tmp_path / "copies")
+    guide_on_the_guides_layer(docker)
     presets = docker.load()
     presets[2] = dataclasses.replace(presets[2], guideline=30)
     docker.save(presets)
@@ -567,7 +578,9 @@ def test_the_size_of_the_buttons_is_written_into_the_docker(docker):
     page = docker.page.read_text(encoding="utf-8")
     assert page.count(f'<style id="{LOOK_ID}">') == 1 and docker.look() == Look(3, 56, 13)
     assert page.index(LOOK_ID) > page.index(".subtitle {") and page.index(LOOK_ID) < page.index("</head>")
-    assert find_config(page)[0]["columns"] == 3 and page_presets(docker) == buttons  # the buttons as they were
+    # the buttons as they were, but for their macros: the guideline goes onto its own layer by the page's code
+    assert find_config(page)[0]["columns"] == 3
+    assert page_presets(docker) == [{**button, "generatedMacroName": ""} for button in buttons]
     assert json.loads(docker.manifest.read_text(encoding="utf-8"))["Columns"] == 3
     docker.save_look(Look(6, 30, 8))  # replaced, not added
     page = docker.page.read_text(encoding="utf-8")
@@ -617,9 +630,11 @@ ALL_CHECKS = {"spot": True, "rgb": True, "fonts": True, "ole": True, "effects": 
 def test_the_document_check_can_be_switched_off(docker):
     from switcher.coreldocker import Look
 
-    assert docker.options() == {"audit": True, "live": True, "on_open": True, "checks": ALL_CHECKS}
+    assert docker.options() == {"audit": True, "live": True, "on_open": True, "checks": ALL_CHECKS,
+                                "guide_layer": True}
     docker.save_look(Look(), {"audit": False, "live": False})
-    assert docker.options() == {"audit": False, "live": False, "on_open": True, "checks": ALL_CHECKS}
+    assert docker.options() == {"audit": False, "live": False, "on_open": True, "checks": ALL_CHECKS,
+                                "guide_layer": True}
     config = find_config(docker.page.read_text(encoding="utf-8"))[0]
     assert (config["showDocumentAudit"], config["enableLiveUpdates"], config["showDocumentInfo"]) == (False, False, True)
     project = json.loads(docker.manifest.read_text(encoding="utf-8"))
@@ -634,7 +649,8 @@ def test_each_check_is_switched_on_and_off(docker):
 
     checks = dict(ALL_CHECKS, fonts=False, effects=False)
     docker.save_look(Look(), {"audit": True, "live": False, "on_open": False, "checks": checks})
-    assert docker.options() == {"audit": True, "live": False, "on_open": False, "checks": checks}
+    assert docker.options() == {"audit": True, "live": False, "on_open": False, "checks": checks,
+                                "guide_layer": True}
     config = find_config(docker.page.read_text(encoding="utf-8"))[0]
     assert config["auditChecks"] == checks and config["auditOnOpen"] is False
     project = json.loads(docker.manifest.read_text(encoding="utf-8"))
@@ -806,6 +822,113 @@ def test_a_page_of_084_gets_the_macro_too(docker_folder):
     assert coreldocker._MACRO_HELPER not in of_084 and coreldocker._CHECK_HELPER in of_084
     assert coreldocker.lighter_check(of_084) == coreldocker.lighter_check(html)
     assert coreldocker._MACRO_HELPER in coreldocker.lighter_check(html)
+
+
+def test_the_guideline_goes_onto_a_layer_that_is_not_printed(docker):
+    """The user: «…после опубликовки pdf в некоторых файлах сохраняется этот синий пунктир направляющей и
+    печатается»: the guideline goes onto a layer of its own, which is not printed."""
+    from switcher.coreldocker import GUIDE_LAYER, Look
+
+    assert docker.options()["guide_layer"] is True  # on unless switched off
+    docker.save(docker.load())
+    page = docker.page.read_text(encoding="utf-8")
+    assert page.count("function switcherCreateGuide(") == 1 and f"var name = '{GUIDE_LAYER}';" in page
+    assert "var guide = switcherCreateGuide(layer,\n" in page  # the page's own layer is the fallback
+    assert coreldocker.guide_on_own_layer(page) == page
+    docker.save_look(Look(), {"guide_layer": False})
+    assert find_config(docker.page.read_text(encoding="utf-8"))[0]["guideOwnLayer"] is False
+    assert docker.options()["guide_layer"] is False
+    assert "GuideOwnLayer" not in json.loads(docker.manifest.read_text(encoding="utf-8"))  # not Docker Studio's
+    docker.save_look(Look(), {"guide_layer": True})
+    assert docker.options()["guide_layer"] is True
+
+
+def test_a_page_that_draws_its_guideline_another_way_keeps_its_macros(docker_folder, tmp_path):
+    page = docker_folder / "Politext.html"
+    page.write_text(page.read_text(encoding="utf-8").replace("var guide = layer.CreateGuideAngle(",
+                                                             "var guide = layer.CreateGuide("), encoding="utf-8")
+    docker = Docker(docker_folder, backups=tmp_path / "copies")
+    assert docker.options()["guide_layer"] is None  # the settings do not offer it
+    docker.save(docker.load())
+    assert "switcherCreateGuide" not in page.read_text(encoding="utf-8")
+    assert [p["generatedMacroName"] for p in page_presets(docker)] == [
+        "Macros.Preset001", "Macros.Preset002", "Macros.Preset004", "Macros.Preset003"]
+
+
+GUIDE_HARNESS = r"""
+// The docker page's button code in node, with a fake CorelDRAW that keeps its layers and guidelines.
+const fs = require('fs');
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const how = process.argv[3] || '';
+const scripts = [...html.matchAll(/<script type="text\/javascript">([\s\S]*?)<\/script>/g)].map(m => m[1]);
+global.document = { getElementById() { return { style: {} }; } };
+let active = null;
+const layer = (name) => {
+  const shapes = [];
+  const self = { Name: name, Printable: true, Visible: true, Editable: true,
+    Shapes: { get Count() { return shapes.length; }, Item(i) { return shapes[i - 1]; } },
+    CreateGuideAngle(x, y, angle) {
+      const guide = { Type: 9, y, Visible: false, Outline: { Color: { RGBAssign() {} } },
+        Delete() { shapes.splice(shapes.indexOf(guide), 1); } };
+      shapes.push(guide);
+      return guide;
+    },
+    Activate() { active = self; }, shapes };
+  return self;
+};
+const guides = layer('Guides');
+const layers = [guides, layer('Desktop'), layer('Layer 1')];
+active = layers[2];
+const master = { GuidesLayer: guides,
+  Layers: { get Count() { return layers.length; }, Item(i) { return layers[i - 1]; } },
+  CreateLayer(name) {
+    if (how === 'no-layers') throw new Error('not here');
+    const made = layer(name);
+    layers.push(made);
+    active = made;  // as CorelDRAW does when a layer is made in its window
+    return made;
+  } };
+const doc = { MasterPage: master, ActivePage: { SizeWidth: 745 }, get ActiveLayer() { return active; } };
+global.window = { external: { Application: { ActiveDocument: doc } } };
+for (const script of scripts) (0, eval)(script);
+if (how === 'off') config.guideOwnLayer = false;
+applyProductionPreset({ guidelineDistanceMm: 30 }, doc);
+applyProductionPreset({ guidelineDistanceMm: 45 }, doc);  // the next button: one guideline, the new one
+console.log(JSON.stringify({
+  layers: layers.map(l => ({ name: l.Name, printable: l.Printable, guides: l.shapes.map(g => g.y) })),
+  active: active.Name }));
+"""
+
+
+def run_buttons(tmp_path, html: str, how: str = "") -> dict:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node to run the page's script")
+    (tmp_path / "guide.js").write_text(GUIDE_HARNESS, encoding="utf-8")
+    (tmp_path / "page.html").write_text(html, encoding="utf-8")
+    done = subprocess.run([node, str(tmp_path / "guide.js"), str(tmp_path / "page.html"), how], check=False,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_the_guideline_is_on_its_own_layer_in_corel(docker_folder, tmp_path):
+    from switcher.coreldocker import GUIDE_LAYER
+
+    html = coreldocker.improved((docker_folder / "Politext.html").read_text(encoding="utf-8"))
+    own = run_buttons(tmp_path, html)
+    assert own["layers"] == [{"name": "Guides", "printable": True, "guides": []},
+                             {"name": "Desktop", "printable": True, "guides": []},
+                             {"name": "Layer 1", "printable": True, "guides": []},
+                             {"name": GUIDE_LAYER, "printable": False, "guides": [45]}]  # one layer, one guideline
+    assert own["active"] == "Layer 1"  # what is drawn next still goes where it went, and is printed
+    before = run_buttons(tmp_path, html, "off")  # switched off: on the Guides layer, as before
+    assert before["layers"][0]["guides"] == [30, 45] and len(before["layers"]) == 3
+    fallback = run_buttons(tmp_path, html, "no-layers")  # no layer can be made: the Guides layer still gets it
+    assert fallback["layers"][0]["guides"] == [30, 45] and fallback["active"] == "Layer 1"
 
 
 def test_copies_in_several_corels_are_found_and_made_the_same(tmp_path, docker_folder):

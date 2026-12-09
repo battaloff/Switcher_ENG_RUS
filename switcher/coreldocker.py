@@ -337,9 +337,96 @@ def application_kept(html: str) -> str:
     return _APPLICATION.sub(patch, html, count=1)
 
 
+# The guideline a button puts goes onto a layer of its own on the master page, which is not printed
+# (and so not published to PDF): on the Guides layer it was printed — a blue dashed line on the plate —
+# in files where that layer is printable.  The page's own call is kept as the fallback.
+GUIDE_LAYER = "Направляющая (не печатается)"
+_OWN_GUIDE_HELPER = "function switcherCreateGuide("
+_OWN_GUIDE = """var switcherLayerBefore = null;
+
+function switcherGuideLayer() {
+  var name = 'GUIDE_LAYER_NAME';
+  try {
+    var doc = getApplication().ActiveDocument;
+    var master = doc.MasterPage;
+    switcherLayerBefore = null;
+    try { switcherLayerBefore = doc.ActiveLayer; } catch (activeError) {}
+    var layer = null;
+    var layers = master.Layers;
+    var count = parseInt(layers.Count, 10) || 0;
+    for (var i = 1; i <= count && !layer; i++) {
+      var item = layers.Item(i);
+      if (String(item.Name) === name) layer = item;
+    }
+    if (!layer) layer = master.CreateLayer(name);
+    layer.Printable = false;
+    try { layer.Visible = true; } catch (visibleError) {}
+    var shapes = layer.Shapes;
+    for (var j = parseInt(shapes.Count, 10) || 0; j >= 1; j--) {
+      var shape = shapes.Item(j);
+      if (parseInt(shape.Type, 10) === 9) shape.Delete();
+    }
+    return layer;
+  } catch (e) {
+    return null;
+  }
+}
+
+function switcherLayerBack() {
+  if (!switcherLayerBefore) return;
+  try { switcherLayerBefore.Activate(); } catch (e) {}
+  switcherLayerBefore = null;
+}
+
+function switcherCreateGuide(fallback, x, y, angle) {
+  if (config.guideOwnLayer !== false) {
+    var own = switcherGuideLayer();
+    try {
+      if (own) {
+        var guide = own.CreateGuideAngle(x, y, angle);
+        switcherLayerBack();
+        return guide;
+      }
+    } catch (ownError) {}
+    switcherLayerBack();
+  }
+  return fallback.CreateGuideAngle(x, y, angle);
+}
+
+""".replace("GUIDE_LAYER_NAME", GUIDE_LAYER)
+
+
+def guide_on_own_layer(html: str) -> str:
+    """The page's button puts its guideline onto the layer «Направляющая (не печатается)» of the master
+    page (``config.guideOwnLayer`` false: onto the Guides layer, as before).  Both changes or none."""
+    if _OWN_GUIDE_HELPER in html:
+        return html
+    patches = [
+        (re.compile(r"([ \t]*)(function getApplication\(\) \{)"),
+         lambda m: _indented(_OWN_GUIDE, m.group(1)) + m.group(1) + m.group(2)),
+        (re.compile(r"var guide = layer\.CreateGuideAngle\((\s*)"),
+         lambda m: "var guide = switcherCreateGuide(layer," + (m.group(1) or " ")),
+    ]
+    return _patched(html, patches, "the guideline") or html
+
+
+def can_own_guide(html: str) -> bool:
+    return _OWN_GUIDE_HELPER in guide_on_own_layer(html)
+
+
+def _no_macros_for_the_guide(config: dict, html: str) -> None:
+    """A button's VBA macro puts the guideline onto the Guides layer, which it cannot be told otherwise:
+    with the guideline on its own layer every button does its work with the page's code."""
+    if config.get("guideOwnLayer") is False or not can_own_guide(html):
+        return
+    for item in config.get("presets") or []:
+        if isinstance(item, dict) and item.get("actionType", PAGE_SETUP) == PAGE_SETUP:
+            item["generatedMacroName"] = ""
+
+
 def improved(html: str) -> str:
     """What Switcher fixes in a page whenever it writes it."""
-    return lighter_check(application_kept(version_asked_once(blue_guideline(html))))
+    return guide_on_own_layer(lighter_check(application_kept(version_asked_once(blue_guideline(html)))))
 
 
 class Docker:
@@ -404,6 +491,7 @@ class Docker:
             raise DockerError(f"Не удалось прочитать файл панели {self.page.name}: {exc}") from exc
         config, begin, end = find_config(html)
         config["presets"] = self._page_items(config, presets)
+        _no_macros_for_the_guide(config, html)
         new_html = improved(html[:begin] + script_json(config) + html[end:])
         files = {self.page: _encoded(new_html, bom)}
         project = self._project(presets)
@@ -526,7 +614,8 @@ class Docker:
     def options(self) -> dict:
         """The page's heavy parts: the document check (``audit``), refreshing it on every change in
         CorelDRAW (``live``), checking when the docker opens (``on_open``), and which checks it makes
-        (``checks``: {"spot": True, …}; None — this page cannot switch them)."""
+        (``checks``: {"spot": True, …}; None — this page cannot switch them); and whether a button's
+        guideline goes onto its own layer that is not printed (``guide_layer``; None — this page cannot)."""
         try:
             html = _read(self.page)[0]
         except (OSError, UnicodeDecodeError) as exc:
@@ -536,7 +625,8 @@ class Docker:
         checks = {key: saved.get(key) is not False for key, _label in CHECKS} if can_switch_checks(html) else None
         return {"audit": bool(config.get("showDocumentAudit", False)),
                 "live": bool(config.get("enableLiveUpdates", False)),
-                "on_open": config.get("auditOnOpen") is not False, "checks": checks}
+                "on_open": config.get("auditOnOpen") is not False, "checks": checks,
+                "guide_layer": config.get("guideOwnLayer") is not False if can_own_guide(html) else None}
 
     def save_look(self, look: Look, options: dict | None = None) -> None:
         """How big the docker draws its buttons, and its document check (``options`` as ``options()``
@@ -554,11 +644,12 @@ class Docker:
         options = options or {}
         checks = options.get("checks")
         switches = {"showDocumentAudit": options.get("audit"), "enableLiveUpdates": options.get("live"),
-                    "auditOnOpen": options.get("on_open"),
+                    "auditOnOpen": options.get("on_open"), "guideOwnLayer": options.get("guide_layer"),
                     "auditChecks": None if checks is None else {key: bool(checks.get(key, True))
                                                                 for key, _label in CHECKS}}
         switches = {key: value for key, value in switches.items() if value is not None}
         config.update(switches)
+        _no_macros_for_the_guide(config, html)
         page = improved(with_look(html[:begin] + script_json(config) + html[end:], look))
         files = {self.page: _encoded(page, bom)}
         try:

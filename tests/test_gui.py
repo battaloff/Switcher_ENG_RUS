@@ -1003,6 +1003,7 @@ def test_the_checks_of_the_docker_are_ticked(window, docker_folder, monkeypatch,
     dialog = [w for w in window.winfo_children() if isinstance(w, LookDialog)][-1]
     assert set(dialog.checks) == {"spot", "rgb", "fonts", "ole", "effects"}
     assert all(box.cget("state") == "normal" for box in dialog.parts)
+    assert dialog.guide_shown and dialog.guide_layer.get() is True  # the guideline: on a layer not printed
     dialog.checks["fonts"].set(False)
     dialog.checks["effects"].set(False)
     dialog.on_open.set(False)
@@ -1010,7 +1011,9 @@ def test_the_checks_of_the_docker_are_ticked(window, docker_folder, monkeypatch,
     dialog.done()
     options = Docker(docker_folder).options()
     assert options == {"audit": True, "live": False, "on_open": False,
-                       "checks": {"spot": True, "rgb": True, "fonts": False, "ole": True, "effects": False}}
+                       "checks": {"spot": True, "rgb": True, "fonts": False, "ole": True, "effects": False},
+                       "guide_layer": True}
+    assert "Направляющая — на своём слое, который не печатается." in window.docker_hint.cget("text")
     hint = window.docker_hint.cget("text")
     assert "Проверка документа: PANTONE / Spot, RGB-объекты, OLE-объекты — по кнопке «Проверить сейчас»." in hint
     window.docker_look()
@@ -1058,10 +1061,11 @@ def test_a_docker_in_two_corels_is_changed_in_both(window, docker_folder, monkey
     assert len(Docker(in_27).load()) == 5
     checks = {"spot": True, "rgb": False, "fonts": False, "ole": True, "effects": True}
     assert window.put_docker_look(Look(3, 50, 12), {"audit": True, "live": False, "on_open": False,
-                                                    "checks": checks}) is None
+                                                    "checks": checks, "guide_layer": False}) is None
     for folder in (in_26, in_27):
         assert Docker(folder).look() == Look(3, 50, 12)
-        assert Docker(folder).options() == {"audit": True, "live": False, "on_open": False, "checks": checks}
+        assert Docker(folder).options() == {"audit": True, "live": False, "on_open": False, "checks": checks,
+                                            "guide_layer": False}
     window.undo_docker()
     for folder in (in_26, in_27):
         assert Docker(folder).look() == Look(4, 24, 7) and Docker(folder).options()["live"] is True
