@@ -337,9 +337,11 @@ def application_kept(html: str) -> str:
     return _APPLICATION.sub(patch, html, count=1)
 
 
-# The guideline a button puts goes onto a layer of its own on the master page, which is not printed
-# (and so not published to PDF): on the Guides layer it was printed — a blue dashed line on the plate —
-# in files where that layer is printable.  The page's own call is kept as the fallback.
+# Guidelines are never for the plate, but in some of the user's files the master page's Guides layer
+# («Направляющие (все страницы)») was printable: the blue dashed guideline a button puts there came out in
+# the PDF and on the plate.  Every button now switches printing off for the Guides layers (0.9.4,
+# ``switcherGuidesNotPrinted``, after the button's macro or code).  0.9.3 put the guideline onto a layer
+# of its own instead (``config.guideOwnLayer``, now off unless switched on); the page's call is the fallback.
 GUIDE_LAYER = "Направляющая (не печатается)"
 _OWN_GUIDE_HELPER = "function switcherCreateGuide("
 _OWN_GUIDE = """var switcherLayerBefore = null;
@@ -379,7 +381,7 @@ function switcherLayerBack() {
 }
 
 function switcherCreateGuide(fallback, x, y, angle) {
-  if (config.guideOwnLayer !== false) {
+  if (config.guideOwnLayer === true) {
     var own = switcherGuideLayer();
     try {
       if (own) {
@@ -396,18 +398,52 @@ function switcherCreateGuide(fallback, x, y, angle) {
 """.replace("GUIDE_LAYER_NAME", GUIDE_LAYER)
 
 
-def guide_on_own_layer(html: str) -> str:
-    """The page's button puts its guideline onto the layer «Направляющая (не печатается)» of the master
-    page (``config.guideOwnLayer`` false: onto the Guides layer, as before).  Both changes or none."""
-    if _OWN_GUIDE_HELPER in html:
-        return html
-    patches = [
+_NOT_PRINTED_HELPER = "function switcherGuidesNotPrinted("
+_NOT_PRINTED = """function switcherGuidesNotPrinted() {
+  try {
+    var doc = getApplication().ActiveDocument;
+    try { doc.MasterPage.GuidesLayer.Printable = false; } catch (masterError) {}
+    var pages = doc.Pages;
+    var count = parseInt(pages.Count, 10) || 0;
+    for (var i = 1; i <= count; i++) {
+      try { pages.Item(i).GuidesLayer.Printable = false; } catch (pageError) {}
+    }
+  } catch (e) {}
+}
+
+"""
+# where the page says a button's command (its VBA macro or its own code) is done
+_COMMAND_DONE = re.compile(r"(?<!switcherGuidesNotPrinted\(\); )setStatus\('Команда выполнена\.', false\);")
+
+
+def _own_guide_patches() -> list[tuple[re.Pattern, object]]:
+    return [
         (re.compile(r"([ \t]*)(function getApplication\(\) \{)"),
          lambda m: _indented(_OWN_GUIDE, m.group(1)) + m.group(1) + m.group(2)),
         (re.compile(r"var guide = layer\.CreateGuideAngle\((\s*)"),
          lambda m: "var guide = switcherCreateGuide(layer," + (m.group(1) or " ")),
     ]
-    return _patched(html, patches, "the guideline") or html
+
+
+def guide_on_own_layer(html: str) -> str:
+    """The page's guideline is never printed: every button switches printing off for the Guides layers
+    (after its macro or its own code), and puts its guideline onto the layer «Направляющая (не
+    печатается)» of the master page when ``config.guideOwnLayer`` is true.  Each step whole or not at all:
+    0.9.3 made the first, a page it wrote gets the second."""
+    if _OWN_GUIDE_HELPER not in html:
+        html = _patched(html, _own_guide_patches(), "the guideline") or html
+        if _OWN_GUIDE_HELPER not in html:
+            return html
+    if _NOT_PRINTED_HELPER not in html:
+        step = [(re.compile(r"([ \t]*)function switcherCreateGuide\(fallback, x, y, angle\) \{(\r?\n)"),
+                 lambda m: (_indented(_NOT_PRINTED, m.group(1)) + m.group(1)
+                            + "function switcherCreateGuide(fallback, x, y, angle) {" + m.group(2)
+                            + m.group(1) + "  switcherGuidesNotPrinted();" + m.group(2)))]
+        html = _patched(html, step, "guides not printed") or html
+    if _NOT_PRINTED_HELPER in html:  # after a VBA macro too, which the page's code above never sees
+        html = _COMMAND_DONE.sub("switcherGuidesNotPrinted(); setStatus('Команда выполнена.', false);", html)
+    # 0.9.3 put the guideline onto its own layer unless switched off; it is off unless switched on now
+    return html.replace("if (config.guideOwnLayer !== false) {", "if (config.guideOwnLayer === true) {")
 
 
 def can_own_guide(html: str) -> bool:
@@ -417,7 +453,7 @@ def can_own_guide(html: str) -> bool:
 def _no_macros_for_the_guide(config: dict, html: str) -> None:
     """A button's VBA macro puts the guideline onto the Guides layer, which it cannot be told otherwise:
     with the guideline on its own layer every button does its work with the page's code."""
-    if config.get("guideOwnLayer") is False or not can_own_guide(html):
+    if config.get("guideOwnLayer") is not True or not can_own_guide(html):
         return
     for item in config.get("presets") or []:
         if isinstance(item, dict) and item.get("actionType", PAGE_SETUP) == PAGE_SETUP:
@@ -626,7 +662,7 @@ class Docker:
         return {"audit": bool(config.get("showDocumentAudit", False)),
                 "live": bool(config.get("enableLiveUpdates", False)),
                 "on_open": config.get("auditOnOpen") is not False, "checks": checks,
-                "guide_layer": config.get("guideOwnLayer") is not False if can_own_guide(html) else None}
+                "guide_layer": config.get("guideOwnLayer") is True if can_own_guide(html) else None}
 
     def save_look(self, look: Look, options: dict | None = None) -> None:
         """How big the docker draws its buttons, and its document check (``options`` as ``options()``

@@ -1004,7 +1004,7 @@ def test_the_checks_of_the_docker_are_ticked(window, docker_folder, monkeypatch,
     dialog = [w for w in window.winfo_children() if isinstance(w, LookDialog)][-1]
     assert set(dialog.checks) == {"spot", "rgb", "fonts", "ole", "effects"}
     assert all(box.cget("state") == "normal" for box in dialog.parts)
-    assert dialog.guide_shown and dialog.guide_layer.get() is True  # the guideline: on a layer not printed
+    assert dialog.guide_shown and dialog.guide_layer.get() is False  # the separate layer only when asked for
     dialog.checks["fonts"].set(False)
     dialog.checks["effects"].set(False)
     dialog.on_open.set(False)
@@ -1013,8 +1013,8 @@ def test_the_checks_of_the_docker_are_ticked(window, docker_folder, monkeypatch,
     options = Docker(docker_folder).options()
     assert options == {"audit": True, "live": False, "on_open": False,
                        "checks": {"spot": True, "rgb": True, "fonts": False, "ole": True, "effects": False},
-                       "guide_layer": True}
-    assert "Направляющая — на своём слое, который не печатается." in window.docker_hint.cget("text")
+                       "guide_layer": False}
+    assert "Направляющая — на слое «Направляющие», его печать кнопки выключают." in window.docker_hint.cget("text")
     hint = window.docker_hint.cget("text")
     assert "Проверка документа: PANTONE / Spot, RGB-объекты, OLE-объекты — по кнопке «Проверить сейчас»." in hint
     window.docker_look()

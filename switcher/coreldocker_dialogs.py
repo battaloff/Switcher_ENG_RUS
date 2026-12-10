@@ -27,8 +27,8 @@ from .savebar import darker, normal_color
 
 ADD_TITLE, EXACT_TITLE = "Прибавить к текущей", "Задать ровно"
 SWATCHES = 16  # how many colours fit in the row
-GUIDE_NOTE = ("Этот слой не печатается и не попадает в PDF: синяя направляющая не выйдет на форме. Кнопки тогда "
-              "работают кодом самой панели, без макросов VBA.")
+GUIDE_NOTE = ("Обычно не нужно: каждая кнопка и так выключает печать слоёв «Направляющие», и направляющие не "
+              "выходят ни в PDF, ни на форме. С этой галочкой кнопки работают кодом панели, без макросов VBA.")
 HEAVY_NOTE = ("Если CorelDRAW подвисает, когда открываете или закрываете докер или правите документ, выключите "
               "оба пункта: кнопки размеров работают и без них.")
 CHECKS_NOTE = ("PANTONE и OLE докер узнаёт у макроса старого докера myScripts, если тот есть в этом CorelDRAW, — "
@@ -338,8 +338,8 @@ class LookDialog(ctk.CTkToplevel):
         self.guide_layer = tk.BooleanVar(value=bool(guide))
         self.guide_shown = guide is not None
         if self.guide_shown:
-            ctk.CTkCheckBox(self, text=f"Направляющая — на своём слое «{GUIDE_LAYER}»", variable=self.guide_layer,
-                            font=bold).pack(fill="x", padx=18, pady=(18, 0))
+            ctk.CTkCheckBox(self, text=f"Класть направляющую на отдельный слой «{GUIDE_LAYER}»",
+                            variable=self.guide_layer, font=bold).pack(fill="x", padx=18, pady=(18, 0))
             ctk.CTkLabel(self, text=GUIDE_NOTE, font=small, text_color=MUTED, anchor="w", justify="left",
                          wraplength=490).pack(fill="x", padx=(46, 18), pady=(2, 0))
         self.audit = tk.BooleanVar(value=bool(options.get("audit")))

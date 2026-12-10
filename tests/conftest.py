@@ -330,6 +330,7 @@ DOCKER_PAGE = """<!DOCTYPE html>
     </div>
   </div>
   <div id="presets"></div>
+  <div id="status" class="status"></div>
   <div id="auditPanel" class="panel" style="display:none;">
     <div class="panel-title">Проверка документа <span class="counter" id="auditCounter"></span></div>
     <button class="quick" type="button" onclick="refreshAudit(true)">Проверить сейчас</button>
@@ -376,6 +377,31 @@ DOCKER_PAGE = """<!DOCTYPE html>
         var match = String(version).match(/\\d+/);
         return match ? parseInt(match[0], 10) : 0;
       } catch (e) { return 0; }
+    }
+
+    function setStatus(message, isError) {
+      var node = document.getElementById('status');
+      text(node, message || '');
+      node.className = isError ? 'status error' : 'status';
+    }
+
+    function runPreset(index) {
+      try {
+        var app = getApplication();
+        var doc = requireDocument(app);
+        var preset = config.presets[index];
+        var action = preset.actionType;
+        if (preset.generatedMacroName && config.generateVbaMacros) {
+          app.GMSManager.RunMacro(config.macroProjectName, preset.generatedMacroName);
+        } else if (action === 'ProductionPageSetup') {
+          applyProductionPreset(preset, doc);
+        } else {
+          throw new Error('Неизвестное действие: ' + action);
+        }
+        setStatus('Команда выполнена.', false);
+      } catch (e) {
+        setStatus('Ошибка: ' + (e.message || e.description || e), true);
+      }
     }
 
     function applyProductionPreset(preset, doc) {

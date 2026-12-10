@@ -1348,8 +1348,8 @@ class SettingsWindow(ctk.CTkToplevel):
         selected = self.docker_tree.selection()
         heavy = "" if not options else " " + _check_said(options)
         if options and options.get("guide_layer") is not None:
-            heavy += (" Направляющая — на своём слое, который не печатается." if options["guide_layer"]
-                      else " Направляющая — на слое направляющих, как раньше.")
+            heavy += (" Направляющая — на отдельном слое, который не печатается." if options["guide_layer"]
+                      else " Направляющая — на слое «Направляющие», его печать кнопки выключают.")
         self._show_docker(self.docker, select=selected[0] if selected else None,
                           note=f"Вид кнопок записан в докер: в ряду {look.columns}, высота {look.height}, надпись "
                                f"{look.font}.{heavy} В CorelDRAW он появится, когда панель докера закрыть и открыть "

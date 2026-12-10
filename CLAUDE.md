@@ -173,14 +173,19 @@ returns "Spot colors: … / OLE objects: Found|Not found"), and that is why it n
 when that project is loaded and walks the objects itself only for RGB/fonts/effects. The macro's source is
 in the user's `TemplateWebDocker.gms` (olevba reads it once the bytes before the OLE header are cut off).
 `test_the_lighter_check_finds_what_the_page_found` and `test_pantone_and_ole_come_from_the_old_dockers_macro`
-run the cut-down check of `conftest.DOCKER_AUDIT` in node before and after the patch. `guide_on_own_layer`
-(0.8.6, `config.guideOwnLayer`, on unless false) sends the button's `layer.CreateGuideAngle(` through
-`switcherCreateGuide`: the guideline goes onto the master layer «Направляющая (не печатается)»
-(`Printable = false`; its old guidelines deleted; the active layer put back — creating a layer can make it the
-active one, and what is drawn next would not print), the page's own layer is the fallback. On the Guides layer
-the blue dashed guideline was printed and published to PDF in some of the user's files. VBA macros can only put
-it on the Guides layer, so with this on every button loses `generatedMacroName` (`_no_macros_for_the_guide`).
-`test_the_guideline_is_on_its_own_layer_in_corel` runs the buttons' code in node against a fake CorelDRAW.
+run the cut-down check of `conftest.DOCKER_AUDIT` in node before and after the patch. The blue dashed
+guideline a button puts on the Guides layer was printed and published to PDF in some of the user's files:
+there «Направляющие (все страницы)» (the master page's Guides layer) was printable — their Object Manager
+showed it, and «Так должно быть» with printing off. `guide_on_own_layer` (each step whole or not at all;
+pages written by 0.9.3 get the second) sends the button's `layer.CreateGuideAngle(` through
+`switcherCreateGuide`, and calls `switcherGuidesNotPrinted` (master and every page's `GuidesLayer.Printable =
+false`) there and before every `setStatus('Команда выполнена.', false);` — after a VBA macro too. With
+`config.guideOwnLayer` true (0.9.3's default, opt-in since 0.9.4) the guideline goes onto the master layer
+«Направляющая (не печатается)» (its old guidelines deleted; the active layer put back — creating a layer can
+make it the active one, and what is drawn next would not print), and every button loses `generatedMacroName`
+(`_no_macros_for_the_guide`: a VBA macro can only use the Guides layer).
+`test_the_buttons_switch_printing_off_for_the_guides_in_corel` runs `runPreset` in node against a fake
+CorelDRAW (`conftest.DOCKER_PAGE` has the real page's way of running a button).
 A docker installed into several CorelDRAWs (same GUIDs in `switcher-install.json`) is one docker: the page
 writes every change into all copies (`copies_of`), and copies that differ are made the same as the one
 changed last when the page opens (0.8.2 changed only the first, CorelDRAW 26, while the user worked in 27). CorelDRAW is not on
