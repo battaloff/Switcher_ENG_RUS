@@ -1179,21 +1179,41 @@ def with_look(html: str, look: Look) -> str:
 
 
 def copies_of(folder, roots: list[str] | None = None) -> list[Path]:
-    """The other CorelDRAWs' copies of a docker Switcher installed into several at once (the same GUIDs)."""
+    """The same docker in the other CorelDRAWs of this computer: the copies Switcher installed into several
+    at once (the same GUIDs), and a docker of the same name in another CorelDRAW — the user's own POLITEXT in
+    CorelDRAW 26 and the copy Switcher installed from it into 27, which 0.9.4 changed alone."""
     folder = Path(folder)
     mine = _installed_mark(folder).get("guids")
     docker = mine.get("docker") if isinstance(mine, dict) else None
-    if not docker:
-        return []
-    found = []
+    caption = _caption_of(folder)
+    here = os.path.normcase(str(folder.parent))
+    found: list[Path] = []
+    seen = {os.path.normcase(str(folder))}
+
+    def add(other: Path) -> None:
+        if os.path.normcase(str(other)) not in seen and _page_of(other) is not None:
+            seen.add(os.path.normcase(str(other)))
+            found.append(other)
+
     for target in corel_targets(roots):
-        for mark in sorted(target.addons.glob(f"*/{INSTALLED}")):
-            other = mark.parent
-            guids = _installed_mark(other).get("guids")
-            if os.path.normcase(str(other)) != os.path.normcase(str(folder)) and isinstance(guids, dict) \
-                    and guids.get("docker") == docker and _page_of(other) is not None:
-                found.append(other)
+        if docker:
+            for mark in sorted(target.addons.glob(f"*/{INSTALLED}")):
+                guids = _installed_mark(mark.parent).get("guids")
+                if isinstance(guids, dict) and guids.get("docker") == docker:
+                    add(mark.parent)
+        if caption and os.path.normcase(str(target.addons)) != here:  # one docker of a name per CorelDRAW
+            same = _captions(target.addons).get(caption)
+            if same is not None:
+                add(same[1])
     return found
+
+
+def _caption_of(folder: Path) -> str:
+    """The docker's name in CorelDRAW's menu (lower case), from its AppUI.xslt; "" without one."""
+    for caption, (_shown, where) in _captions(folder.parent).items():
+        if os.path.normcase(str(where)) == os.path.normcase(str(folder)):
+            return caption
+    return ""
 
 
 def corel_of(folder) -> str:

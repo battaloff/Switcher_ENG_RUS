@@ -950,6 +950,19 @@ def test_the_buttons_switch_printing_off_for_the_guides_in_corel(docker_folder, 
     assert fallback["active"] == "Layer 1"
 
 
+def test_the_users_docker_and_its_copy_in_another_corel_are_one(tmp_path):
+    """The user: «Мне надо чтобы и в 26-ой корел тоже приходило обновление докера». Their own POLITEXT in
+    CorelDRAW 26 and the copy Switcher installed from it into 27 have different GUIDs, and 0.9.4 changed only
+    the copy; a docker of the same name in another CorelDRAW is the same docker now."""
+    own = make_docker(tmp_path, version="26")
+    targets = [t for t in install_targets(tmp_path, "27") if "27" in str(t.addons)]
+    (copy,) = coreldocker.install_docker(coreldocker.read_package(own), "POLITEXT", targets)
+    roots = [str(tmp_path / "Corel")]
+    assert coreldocker.copies_of(copy, roots) == [own] and coreldocker.copies_of(own, roots) == [copy]
+    other = make_docker(tmp_path, version="27", name="Other", caption="Page Setup Panel")
+    assert coreldocker.copies_of(other, roots) == []  # another name: another docker
+
+
 def test_copies_in_several_corels_are_found_and_made_the_same(tmp_path, docker_folder):
     """The user's other computer: installed into CorelDRAW 26 and 27, changes went into 26 only."""
     import os

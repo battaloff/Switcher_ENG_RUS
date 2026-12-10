@@ -1030,6 +1030,35 @@ def test_the_checks_of_the_docker_are_ticked(window, docker_folder, monkeypatch,
     assert "Проверка документа выключена." in window.docker_hint.cget("text")
 
 
+def test_the_users_docker_in_corel_26_gets_the_changes_too(window, monkeypatch, tmp_path):
+    """The user's own POLITEXT in CorelDRAW 26 and the copy Switcher installed from it into 27: a button added
+    in Switcher (to the copy in 27) is in both."""
+    from conftest import make_docker
+
+    from switcher import coreldocker
+    from switcher.coreldocker import Docker
+
+    monkeypatch.setenv("SWITCHER_HOME", str(tmp_path / "home"))
+    pc = tmp_path / "pc"
+    own = make_docker(pc, version="26")
+    programs = pc / "Corel" / "CorelDRAW Graphics Suite" / "27" / "Programs64"
+    (programs / "Addons").mkdir(parents=True)
+    (programs / "CorelDRW.exe").write_bytes(b"MZ")
+    real_targets = coreldocker.corel_targets
+    monkeypatch.setattr(coreldocker, "corel_targets", lambda roots=None: real_targets([str(pc / "Corel")]))
+    (copy,) = coreldocker.install_docker(coreldocker.read_package(own), "POLITEXT",
+                                         [t for t in coreldocker.corel_targets() if "27" in str(t.addons)])
+    window.config_copy.corel_docker.folder = str(copy)
+    window.show("docker")
+    ROOT.update()
+    assert window.docker_title.cget("text") == "POLITEXT — кнопок: 4 · в CorelDRAW 26 и 27"
+    new = coreldocker.Preset("1050×+56", "1050", "→38mm", "#6366F1", 1050, 56, guideline=38)
+    assert window.put_docker_preset(None, new) is None
+    assert [p.title for p in Docker(own).load()] == [p.title for p in Docker(copy).load()]
+    assert "1050×+56" in [p.title for p in Docker(own).load()]
+    assert "switcherGuidesNotPrinted" in Docker(own).page.read_text(encoding="utf-8")  # its fixes too
+
+
 def test_a_docker_in_two_corels_is_changed_in_both(window, docker_folder, monkeypatch, tmp_path):
     """The user's other computer: CorelDRAW 26 and 27. 0.8.2 remembered the copy in 26 and changed only it,
     while the user works in 27."""

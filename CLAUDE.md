@@ -186,9 +186,12 @@ make it the active one, and what is drawn next would not print), and every butto
 (`_no_macros_for_the_guide`: a VBA macro can only use the Guides layer).
 `test_the_buttons_switch_printing_off_for_the_guides_in_corel` runs `runPreset` in node against a fake
 CorelDRAW (`conftest.DOCKER_PAGE` has the real page's way of running a button).
-A docker installed into several CorelDRAWs (same GUIDs in `switcher-install.json`) is one docker: the page
-writes every change into all copies (`copies_of`), and copies that differ are made the same as the one
-changed last when the page opens (0.8.2 changed only the first, CorelDRAW 26, while the user worked in 27). CorelDRAW is not on
+A docker installed into several CorelDRAWs (same GUIDs in `switcher-install.json`), or a docker of the same
+caption in another CorelDRAW of the PC (the user's own POLITEXT in 26 and the copy Switcher installed from it
+into 27: different GUIDs, and 0.9.4 changed only the copy), is one docker: the page writes every change into
+all copies (`copies_of`), and copies that differ are made the same as the one changed last when the page
+opens (0.8.2 changed only the first, CorelDRAW 26, while the user worked in 27); «Разрешить изменения» asks
+Windows once for every copy's folder (`win_access.make_writable`). CorelDRAW is not on
 CI: check a changed page by opening it in Chromium with a fake `window.external` (Playwright) and
 clicking buttons; never commit the user's own docker files (tests use `conftest.make_docker`).
 

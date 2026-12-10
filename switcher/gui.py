@@ -884,7 +884,7 @@ class SettingsWindow(ctk.CTkToplevel):
                         "папку докера — ту, где файл dockerstudio.json.")
     DOCKER_CLOSED = ("Папка докера лежит в Program Files, а там Windows не даёт менять файлы. Нажмите «Разрешить "
                      "изменения»: Windows один раз спросит разрешение, и Switcher сможет записывать кнопки — "
-                     "только в эту папку.")
+                     "только в папки этого докера.")
     DOCKER_READY = ("Изменения записываются в докер сразу. В CorelDRAW они появятся, когда вы закроете панель "
                     "докера и откроете её снова (или перезапустите CorelDRAW).")
 
@@ -1009,7 +1009,8 @@ class SettingsWindow(ctk.CTkToplevel):
             try:
                 self.docker_copies = self._docker_copies(docker)
                 self.docker_presets = docker.load()
-                self.docker_writable = docker.writable()
+                # every copy is changed with it: Windows must let Switcher write into each one's folder
+                self.docker_writable = docker.writable() and all(copy_.writable() for copy_ in self.docker_copies)
             except coreldocker.DockerError as exc:
                 error = str(exc)
         tree = self.docker_tree
@@ -1024,8 +1025,8 @@ class SettingsWindow(ctk.CTkToplevel):
             self.docker_title.configure(text="Ищу докер…" if looking else "Докер не найден")
             self.docker_path.configure(text="")
         else:
-            corels = " и ".join(coreldocker.corel_of(d.folder).replace("CorelDRAW ", "")
-                                for d in (docker, *self.docker_copies))
+            corels = " и ".join(sorted((coreldocker.corel_of(d.folder).replace("CorelDRAW ", "")
+                                        for d in (docker, *self.docker_copies)), key=lambda v: (len(v), v)))
             where = f" · в CorelDRAW {corels}" if self.docker_copies else ""
             self.docker_title.configure(text=f"{docker.name} — кнопок: {len(self.docker_presets)}{where}")
             self.docker_path.configure(text=str(docker.folder))
@@ -1105,11 +1106,13 @@ class SettingsWindow(ctk.CTkToplevel):
         self.docker_hint.configure(text="Ответьте «Да» на вопрос Windows — он может открыться позади этого окна.")
         owner = self.winfo_id()  # Windows shows its question over this window
 
+        closed = [str(d.folder) for d in (docker, *self.docker_copies) if not d.writable()] or [str(docker.folder)]
+
         def work():
             from .platform import win_access
 
-            try:
-                win_access.grant_modify(str(docker.folder), owner=owner)
+            try:  # the docker and its copies in the other CorelDRAWs: one question of Windows for all
+                win_access.make_writable(closed, owner=owner)
                 error = ""
             except win_access.Refused:
                 error = "Вы не разрешили изменения — докер остался как был."
