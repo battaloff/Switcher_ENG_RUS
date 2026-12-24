@@ -104,13 +104,19 @@ validated locally before they touch the profile.
 
 **Windows backend** (`platform/windows.py` + helpers). Characters are derived from the physical
 key and the *foreground window's* layout (pynput's own translation is wrong), numpad included.
-Text is typed as Unicode `SendInput` tagged with `OWN_INPUT` so the hook drops our own keys;
+Text is typed as Unicode `SendInput` tagged with `OWN_INPUT` so the hook drops our own keys, and Switcher's
+own Ctrl+C/Ctrl+V (`_shortcut`, Shift+Pause) go by key codes the same way — pynput looks a letter up in the
+layout of Switcher's own thread and sends a plain «c» where that layout has none (Russian);
 AutoHotkey's tagged input (`AHK_INPUT`) is dropped too and resets the word; other injected input is
 trusted only after a run of it (remote desktop). Modifiers are re-read from the OS
 (`GetAsyncKeyState`) because the lock screen swallows releases. `win_watchdog.py` + `hook_health.py`
 reinstall a hook Windows silently dropped (Raw Input sees keys the hook doesn't), and after
 sleep/unlock/a long break; keys typed into an elevated program are not mistaken for a dead hook,
-and such programs are reported to the user. `win_events.py` watches for Save As/Export dialogs
+and such programs are reported to the user. `win_rivals.py` looks for another layout switcher
+(Punto Switcher, `punto.exe`) at start and every minute: two switchers both answer Pause and retype words,
+which mangled the user's text (their video: «Пантон в сьнл» + Pause → «Пантонссьнmyk», with Punto's
+«Отмена невозможна.»); `App.check_rivals` asks once a session and, on a yes, ends it and takes it out of the
+user's Run key and Startup folder. `win_events.py` watches for Save As/Export dialogs
 (`platform/dialogs.py`: by title or by the Save button) to switch to English and to allow snippets
 there; slow dialogs are re-checked.
 

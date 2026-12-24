@@ -199,6 +199,14 @@ def selftest(report: str | None = None) -> int:
     step("значок в трее", tray)
     step("обновления", updates)
 
+    def rivals():
+        from .platform import win_rivals
+
+        return f"других переключателей раскладки: {len(win_rivals.running())}"
+
+    if sys.platform == "win32":
+        step("другие переключатели раскладки", rivals)
+
     def autohotkey():
         from . import ahk_dialogs, ahk_editor, ahk_hotkeys  # noqa: F401  (bundled, imported on demand)
 

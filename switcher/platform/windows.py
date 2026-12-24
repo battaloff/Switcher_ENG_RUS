@@ -73,6 +73,7 @@ VK_CAPITAL = 0x14
 VK_BACK, VK_TAB, VK_RETURN = 0x08, 0x09, 0x0D
 VK_SHIFT, VK_LEFT = 0x10, 0x25
 VK_MASK = 0xE8  # unassigned: a key no program reacts to
+_SHORTCUT_VK = {"ctrl": 0x11, "c": 0x43, "v": 0x56}  # Switcher's own Ctrl+C / Ctrl+V: VK_CONTROL, VK_C, VK_V
 # Tag in dwExtraInfo of every key we send.  The hook drops exactly these, so keys
 # the user (or an automated check) types while we are typing are never lost.
 OWN_INPUT = 0x53574348  # "SWCH"
@@ -512,6 +513,22 @@ class WindowsBackend(BaseBackend):
         events = [INPUT(type=INPUT.KEYBOARD, value=INPUT_union(ki=KEYBDINPUT(
             wVk=vk, wScan=scan, dwFlags=flags, dwExtraInfo=OWN_INPUT))) for vk, scan, flags in keys]
         SendInput(len(events), ctypes.byref((INPUT * len(events))(*events)), ctypes.sizeof(INPUT))
+
+    def _shortcut(self, combo: tuple[str, str]) -> None:
+        """Ctrl+C / Ctrl+V by key codes, in one batch tagged as ours.  pynput finds the key for a letter
+        through the layout of Switcher's own thread, and where that has no Latin «c» (Russian) it sends the
+        character instead: Ctrl and a «c» no program takes for Ctrl+C, and Shift+Pause did nothing."""
+        from pynput._util.win32 import KEYBDINPUT
+
+        mod, key = _SHORTCUT_VK.get(combo[0]), _SHORTCUT_VK.get(combo[1])
+        if mod is None or key is None:
+            super()._shortcut(combo)
+            return
+        self._busy()
+        try:
+            self._send([(mod, 0, 0), (key, 0, 0), (key, 0, KEYBDINPUT.KEYUP), (mod, 0, KEYBDINPUT.KEYUP)])
+        finally:
+            self._settle()
 
     def select_back(self, count: int) -> None:
         """Shift+Left ``count`` times in one batch, tagged as ours (the hook ignores it)."""

@@ -24,6 +24,7 @@ from .profile import Profile
 log = logging.getLogger(__name__)
 
 HEALTH_EVERY = 5.0  # seconds between checks that keys are still being handled
+RIVALS_EVERY = 60.0  # seconds between looks for another layout switcher (Punto Switcher)
 STUCK_AFTER = 20.0  # one key taking this long means the engine thread hangs
 FLUSH_EVERY = 30.0  # seconds between saving the learned vocabulary and statistics
 
@@ -61,6 +62,7 @@ class App:
         self._busy_since = 0.0  # when the engine thread took the item it is on (0: idle)
         self.recoveries = 0
         self.recovery_log: list[tuple[float, str]] = []  # (time, what was restarted), for the self-check
+        self._rivals_asked: set[str] = set()  # other layout switchers the user was asked about this session
         self.started_at = time.time()
         self._feedback = 0
         self._reviewing = threading.Lock()
@@ -192,6 +194,12 @@ class App:
         elevated = getattr(b, "elevated_apps", [])
         if elevated:
             lines.append("Запущены от имени администратора (Windows не пускает туда Switcher): " + ", ".join(elevated))
+        if sys.platform == "win32":
+            from .platform import win_rivals
+
+            rivals = win_rivals.running()
+            if rivals:
+                lines.append("Работает другой переключатель раскладки: " + ", ".join(rivals) + " — он мешает Switcher")
         ahk = getattr(self, "ahk", None)
         if ahk is not None and ahk.supported:
             try:
@@ -213,6 +221,45 @@ class App:
             errors = []
         lines.append("Ошибки в журнале: " + ("нет" if not errors else "\n  " + "\n  ".join(errors)))
         return "\n".join(lines)
+
+    def check_rivals(self, rivals=None) -> list[str]:
+        """Another layout switcher beside Switcher (Punto Switcher) mangles the text: both answer Pause and
+        Shift+Pause and both retype words.  Ask once a session whether to close it, and do; what was done,
+        for the log."""
+        if rivals is None:
+            from .platform import win_rivals as rivals
+        done = []
+        for name, pids in rivals.running().items():
+            if name in self._rivals_asked:
+                continue
+            self._rivals_asked.add(name)
+            log.warning("another layout switcher is running: %s (processes %s)", name, pids)
+            if not rivals.ask(rivals.QUESTION.format(name=name)):
+                done.append(f"{name}: left running")
+                continue
+            ended = rivals.close(pids)
+            removed, for_everyone = rivals.remove_autostart(rivals.exe_of(name))
+            if not ended:
+                self.backend.notify(f"Не удалось закрыть {name}: закройте его сами — его значок в трее → «Выход».")
+            else:
+                note = f"{name} закрыт" + (" и убран из автозапуска" if removed else "") + "."
+                if for_everyone:
+                    note += " Но он запускается вместе с Windows для всех пользователей — это убирает администратор."
+                self.backend.notify(note)
+            done.append(f"{name}: ended {ended} of {len(pids)}, removed {removed}, for everyone {for_everyone}")
+        return done
+
+    def _watch_rivals(self) -> None:
+        if self.stop_event.wait(5.0):
+            return
+        while True:
+            try:
+                for line in self.check_rivals():
+                    log.info("%s", line)
+            except Exception:
+                log.exception("looking for another layout switcher failed")
+            if self.stop_event.wait(RIVALS_EVERY):
+                return
 
     def _watch_health(self) -> None:
         while not self.stop_event.wait(HEALTH_EVERY):
@@ -385,6 +432,8 @@ class App:
             else:
                 self.backend.notify("Switcher работает. Двойной Shift — исправить или отменить слово.")
             threading.Thread(target=self._auto_check_updates, name="switcher-updates", daemon=True).start()
+            if sys.platform == "win32":  # Punto Switcher beside Switcher: both answer Pause, the text is mangled
+                threading.Thread(target=self._watch_rivals, name="switcher-rivals", daemon=True).start()
             if not self.profile.get_meta("welcomed"):
                 self.profile.set_meta("welcomed", "1")
                 ui.open_settings(welcome=True)
