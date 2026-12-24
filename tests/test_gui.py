@@ -1242,7 +1242,8 @@ def test_an_entry_deleted_in_the_crm_offers_no_moves(window):
               "pdfs_before": [], "pdfs": ["a (id_00042_01).pdf"], "company": "ACME LLC",
               "company_from": "таблица настроек", "payment": "П", "discount": "0", "login": "op"}
     journal.add(rows=[{**row, "deleted": True}], **common)
-    journal.add(rows=[{**row, "crm_row": 8, "quantity": 8, "was": 12}], **common)
+    journal.add(rows=[{**row, "crm_row": 8, "quantity": 12, "was": 12}], **common)
+    journal.add(rows=[{**row, "crm_row": 8, "quantity": 8, "was": 12, "fixed": True}], **common)
     window.show("crm")
     window.crm_page.switch("Внесено")
     ROOT.update()
@@ -1252,9 +1253,10 @@ def test_an_entry_deleted_in_the_crm_offers_no_moves(window):
         return found + [t for child in widget.winfo_children() for t in texts(child)]
 
     shown = texts(window.crm_page.done.list)
-    assert any("внесено заново: ACME LLC" in t and "8 шт (было 12)" in t for t in shown)
+    assert any("исправлено в CRM: ACME LLC" in t and "8 шт (было 12)" in t for t in shown)
+    assert any("внесено заново: ACME LLC" in t and "12 шт · " in t for t in shown)
     assert any(t.endswith("— в CRM удалена") for t in shown)
-    assert shown.count("Подробнее") == 2 and shown.count("Вернуть в корень дня") == 1
+    assert shown.count("Подробнее") == 3 and shown.count("Вернуть в корень дня") == 1      # the newest of a row
 
 
 def test_a_long_answer_of_f9_is_shown_whole(window):

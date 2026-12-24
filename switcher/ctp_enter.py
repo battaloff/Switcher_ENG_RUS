@@ -11,9 +11,9 @@
 The journal (Switcher's profile) keeps every step, so that a press after a failure only finishes it.
 
 A folder in ГОТОВ / НА МАШИНАХ is compared with the CRM instead (ctp_again): the same → nothing to do; changed →
-which rows to delete in the CRM (Switcher only adds rows); deleted there → its rows are entered again, for the
-same company and Н/П.  A folder with a number in the root of the day is compared first too: only one the CRM
-doesn't have goes on.  The CRM is asked, not the journal: rows are deleted and corrected there.
+its rows there get the folder's number and file names (_put_right), nothing is added; a director deleted them →
+they are entered again, for the same company and Н/П.  A folder with a number in the root of the day is compared
+first too: only one the CRM doesn't have goes on.  The CRM is asked, not the journal: rows are changed there.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS crm_entries (
     company_from TEXT NOT NULL,       -- таблица / история CRM / выбор оператора
     payment TEXT NOT NULL,
     discount TEXT NOT NULL,
-    rows TEXT NOT NULL,               -- JSON: [{what, product, quantity, crm_row, summ, done, was, deleted}]
+    rows TEXT NOT NULL,               -- JSON: [{what, product, quantity, crm_row, summ, done, was, fixed, deleted}]
     login TEXT NOT NULL,              -- the CRM login it was entered as
     moved TEXT NOT NULL DEFAULT ''    -- how moving to ГОТОВ ended
 );
@@ -113,7 +113,7 @@ class Entry:
         return row.company == self.company or any(n.casefold() in row.reason.casefold() for n in self.pdfs)
 
     def gone(self, there: set[int]) -> list[CrmRow]:
-        """Our rows the CRM has no trace of (deleted for good), as they were entered."""
+        """Our rows the CRM doesn't have any more (a director deleted them), as they were entered."""
         reason = "\r\n +\r\n".join(self.pdfs)
         date = f"{self.at[8:10]}.{self.at[5:7]}.{self.at[:4]}"
         return [CrmRow(r["crm_row"], date, self.company, r["product"], str(r["quantity"]), reason, self.payment,
@@ -131,7 +131,7 @@ class Entry:
 
     @property
     def deleted(self) -> bool:
-        """Its rows were deleted in the CRM since (seen when F9 compared the folder with it)."""
+        """Its rows are not in the CRM any more (seen when F9 compared the folder with it)."""
         done = [r for r in self.rows if r.get("done")]
         return bool(done) and all(r.get("deleted") for r in done)
 
@@ -325,8 +325,7 @@ class Changed(Refusal):
         self.buttons, self.entry = list(buttons), entry
 
 
-# the answers: the old rows are deleted in the CRM; yes, enter it; it is another order with the same number
-DELETED, SURE, OTHER = "deleted", "sure", "other"
+FIX, SURE = "fix", "sure"            # the answers: put the rows in the CRM right; yes, enter it
 
 
 class Fuse(Refusal):
@@ -375,8 +374,9 @@ class Choice:
 
 @dataclass
 class Result:
-    plan: Plan
+    order: ctp.Order
     entry: Entry
+    plan: Plan | None = None           # None: rows of the CRM were put right
     moved: str = ""                    # where the folder went ('' — stayed)
     left: str = ""                     # why it stayed (entered, not moved)
     remembered: str = ""               # a client the settings' table learnt (the caller saves the settings)
@@ -416,8 +416,9 @@ def _sum(rows: list[dict]) -> float:
 def _facts(e: Entry) -> list[str]:
     plates = e.rows[0] if e.rows else {}
     size = str(plates.get("product") or "").split(" - ")[0].strip()
-    again = any("was" in r for r in e.rows)
-    facts = [f"id_{e.order_id}", f"{'внесено заново' if again else 'внесено'}: {e.company}"]
+    did = ("исправлено в CRM" if any(r.get("fixed") for r in e.rows)
+           else "внесено заново" if any("was" in r for r in e.rows) else "внесено")
+    facts = [f"id_{e.order_id}", f"{did}: {e.company}"]
     if size:
         facts.append(size)
     was = f" (было {plates['was']})" if plates.get("was") not in (None, plates.get("quantity")) else ""
@@ -453,6 +454,8 @@ def entry_details(e: Entry) -> str:
         state = crm_row + (f", сумма {money(r['summ'])}" if r.get("summ") else "") if r.get("done") else "не внесена"
         if r.get("over_limit"):
             state += f" ({OVER_LIMIT_NOTE})"
+        if r.get("fixed"):
+            state += " (исправлена)"
         if r.get("deleted"):
             state += " — потом удалена в CRM"
         was = f" (было {r['was']})" if "was" in r else ""
@@ -481,17 +484,23 @@ def enter(path: str, settings, disk: ctp.Disk, files, reader, crm, journal: Jour
           counter=None, renamed=None, changed=None, make_dir=None, sleep=time.sleep,
           now: Callable[[], datetime.datetime] = datetime.datetime.now, answer: str = "") -> Result:
     """F9 on ``path``.  Refusal at any step says why (and what was already done); Fuse: F9 is off now.
-    ``answer``: the button of a Changed window was pressed (DELETED, SURE, OTHER)."""
+    ``answer``: the button of a Changed window was pressed (FIX, SURE)."""
     today = today or datetime.date.today()
     order = ctp.read_order(path, settings.roots, disk, today=today, copies=settings.copies,
                            past_days=settings.past_days)
     before_folder, before_pdfs = order.path, [p.name for p in order.pdfs]
     entry = journal.find(order.order_id, before_pdfs) if order.order_id else None
     remembered = ""
+
+    def into_done(result: Result) -> Result:
+        return _into_done(result, settings, disk, files, journal, make_dir, renamed, sleep)
+
     if order.location.done:
-        return _again(order, entry, settings, files, reader, crm, journal, today, answer, changed, now)
+        return _again(order, entry, settings, disk, files, reader, crm, journal, today, answer, changed, now)
     if order.order_id:
-        entry = _entered_before(order, entry, settings, reader, journal, today, answer)
+        check, entry = _entered_before(order, entry, settings, disk, reader, journal, today, answer)
+        if answer == FIX and check.fix:
+            return into_done(_put_right(check, entry, settings, disk, files, reader, crm, journal, today, changed, now))
 
     # 2. the whole row — nothing changes before it is known
     products = crm.products()
@@ -553,17 +562,23 @@ def enter(path: str, settings, disk: ctp.Disk, files, reader, crm, journal: Jour
     entry = _send(plan, rows, entry, reason, discount, reader, crm, journal, now)
 
     # 5. into ГОТОВ
-    result = Result(plan, entry, remembered=remembered)
+    return into_done(Result(order, entry, plan, remembered=remembered))
+
+
+def _into_done(result: Result, settings, disk: ctp.Disk, files, journal: Journal, make_dir, renamed,
+               sleep) -> Result:
+    """An entered folder from the root of its day into ГОТОВ (the settings may say not to)."""
+    order = result.order
     if settings.move_to_done:
         try:
             result.moved = move_to_done(order.path, order.location.day_path, disk, files,
                                         make_dir or (lambda p: None), sleep)
-            journal.update(entry, folder_done=result.moved, moved="перенесена")
+            journal.update(result.entry, folder_done=result.moved, moved="перенесена")
             if renamed:
                 renamed(order.path, result.moved)
         except Refusal as why:
             result.left = str(why)
-            journal.update(entry, moved=str(why))
+            journal.update(result.entry, moved=str(why))
     return result
 
 
@@ -601,55 +616,99 @@ def _send(plan: Plan, rows: list[dict], entry: Entry, reason: str, discount: str
     return entry
 
 
-def _entered_before(order: ctp.Order, entry: Entry | None, settings, reader, journal: Journal,
-                    today: datetime.date, answer: str) -> Entry | None:
+def _entered_before(order: ctp.Order, entry: Entry | None, settings, disk: ctp.Disk, reader, journal: Journal,
+                    today: datetime.date, answer: str) -> tuple[ctp_again.Check, Entry | None]:
     """A folder with a number in the root of its day: does the CRM have this order, and as it is now?
 
-    Raises NotMoved (it does; only the move is left) or Changed; else the journal's ``entry`` to go on with —
-    None when its rows were deleted in the CRM: then the order is entered like any other."""
+    Raises NotMoved (it does; only the move is left) or Changed; else the comparison and the journal's
+    ``entry`` to go on with — None when its rows were deleted in the CRM: then it is entered like any other."""
     whole = entry if entry and entry.entered else None
     if whole and whole.folder != order.path:         # renamed since: «Перенести в ГОТОВ» moves it from where it is
         whole = journal.update(whole, folder=order.path)
     try:
-        check = ctp_again.check(order, reader, settings, today, entry)
+        check = ctp_again.check(order, reader, settings, today, disk, entry)
     except ReadFailed:
         if whole:                      # the journal is enough to offer the move
             raise NotMoved(whole) from None
         raise
     journal.seen_in_crm(order.order_id, check.own + check.deleted)
-    ours = check.stale or check.renamed              # else: only a stranger's row beside it, SURE is enough
-    if check.in_the_way and answer != OTHER and (ours or answer != SURE):
-        buttons = [(ctp_again.ENTER_AGAIN, DELETED)] if check.stale else []
-        if check.renamed:
-            buttons.append((ctp_again.OTHER_ORDER, OTHER))
-        raise Changed(_too_early(check, answer) + check.text(ctp_again.ENTER_AGAIN),
-                      buttons if ours else [(ctp_again.ENTER_AGAIN, SURE)], whole)
+    if answer == FIX and check.fix:
+        return check, entry
+    if check.fix and check.in_the_way:
+        raise Changed(check.text(check.button), [(check.button, FIX)], whole)
+    if check.stale or check.guessed:                 # for an operator to put right
+        raise Changed(check.text(), entry=whole)
+    if check.in_the_way and answer != SURE:          # a row beside it that may be this order's
+        raise Changed(check.text(ctp_again.ENTER_AGAIN), [(ctp_again.ENTER_AGAIN, SURE)], whole)
     if whole and (not check.known or not check.missing):        # not known: the journal has no row numbers either
         raise NotMoved(whole)
     if entry:
         entry = journal.get(entry.id)                # with what the CRM has just told
-    return None if entry and entry.deleted else entry
+    return check, None if entry and entry.deleted else entry
 
 
-def _too_early(check: ctp_again.Check, answer: str) -> str:
-    """«Внести заново» was pressed, and the old rows are still there."""
-    return "Старая строка ещё в CRM — удалите её там.\n\n" if check.stale and answer else ""
+def _put_right(check: ctp_again.Check, entry: Entry | None, settings, disk: ctp.Disk, files, reader, crm,
+               journal: Journal, today: datetime.date, changed, now) -> Result:
+    """The order's rows in the CRM get the folder's number and file names, the way an operator changes them on
+    the CRM's page «Изменить услугу» (crm.change_service).  Nothing is added; the date stays, so a folder of
+    another day is put right too."""
+    order = check.order
+    check_fuse(settings, journal, len(check.fix), now())
+    pdfs_before = [p.name for p in order.pdfs]
+    ctp_number.mark_pdfs(order, order.order_id, files, changed)       # a PDF saved again has no number yet
+    reason, names = ctp.reason(order), [p.name for p in order.pdfs]
+    fresh = ctp_again.check(order, reader, settings, today, disk, entry)      # once more, just before sending
+    if [(r.id, r.quantity, n) for r, n in fresh.fix] != [(r.id, r.quantity, n) for r, n in check.fix]:
+        raise Refusal("Пока Switcher готовил строку, этот заказ в CRM изменился. Ничего не исправлено, нажмите F9 "
+                      "ещё раз.")
+    after = {}
+    for row, number in reversed(check.fix):        # the plates last: stopped half way, the order is still «changed»
+        journal.log("send", now(), entry.id if entry else None, f"исправить №{row.id}")
+        lost = None
+        try:
+            crm.change_service(row, number, reason)
+        except NoAnswer as exc:
+            lost = exc
+        there = reader.row(row.id)
+        as_wanted = there is not None and ctp_again.count(there) == number
+        if lost is not None and as_wanted and ctp_again.count(row) == number:      # only the names were to change
+            as_wanted = _row_of([there], reason, there.burn) is not None
+        if not as_wanted:
+            raise Refusal(f"CRM не ответила ({lost}), строка №{row.id} прежняя. Нажмите F9 ещё раз." if lost else
+                          f"CRM ответила, что строка №{row.id} изменена, но количество в ней прежнее. Проверьте её "
+                          "в CRM.")
+        after[row.id] = there
+    rows = []
+    for part in (check.plates, check.burn):
+        for row in part.rows:
+            now_there = after.get(row.id, row)
+            rows.append({"what": part.what, "product": row.product, "quantity": ctp_again.count(now_there),
+                         "crm_row": row.id, "summ": now_there.summ, "done": True})
+            if row.id in after:
+                rows[-1].update(was=ctp_again.count(row), fixed=True)
+    old, done = check.base, order.location.done
+    entry = journal.add(order_id=order.order_id, folder_before=order.path, folder=order.path,
+                        folder_done=order.path if done else "", number_given=False, pdfs_before=pdfs_before,
+                        pdfs=names, company=old.company, company_from="строка была в CRM, исправлена",
+                        payment=old.payment, discount=old.discount, rows=rows, login=settings.crm_login,
+                        moved="исправлена, где лежала" if done else "")
+    return Result(order, entry)
 
 
-def _again(order: ctp.Order, entry: Entry | None, settings, files, reader, crm, journal: Journal,
+def _again(order: ctp.Order, entry: Entry | None, settings, disk: ctp.Disk, files, reader, crm, journal: Journal,
            today: datetime.date, answer: str, changed, now) -> Result:
-    """F9 on a folder in ГОТОВ or НА МАШИНАХ: compare it with the CRM, and enter what was deleted there (or
-    was left when an earlier press stopped half way).  The folder stays where it lies.  ``entry``: the
-    journal's, if this PC entered it.  Raises Same, Changed; a Result — entered."""
+    """F9 on a folder in ГОТОВ or НА МАШИНАХ: compare it with the CRM, put its rows there right, or enter what
+    a director deleted (or was left when an earlier press stopped half way).  The folder stays where it lies.
+    ``entry``: the journal's, if this PC entered it.  Raises Same, Changed; a Result — done."""
     half = entry if entry and not entry.entered else None      # an earlier press stopped half way
-    check = ctp_again.check(order, reader, settings, today, entry)
+    check = ctp_again.check(order, reader, settings, today, disk, entry)
     journal.seen_in_crm(order.order_id, check.own + check.deleted)
-    if not check.known or not check.stale and not check.missing:          # nothing F9 could enter
-        raise Same(check.tip()) if check.plain else Changed(check.text())
-    if not check.may_enter:
-        raise Changed(check.text())
-    if check.stale:
-        raise Changed(_too_early(check, answer) + check.text(check.button), [(check.button, DELETED)])
+    if check.fix:
+        if answer != FIX:
+            raise Changed(check.text(check.button), [(check.button, FIX)])
+        return _put_right(check, entry, settings, disk, files, reader, crm, journal, today, changed, now)
+    if not check.known or not check.missing or check.stale or check.twins or not check.may_enter:
+        raise Same(check.tip()) if check.plain else Changed(check.text())       # nothing F9 may do
     if check.doubt(half is not None) and answer != SURE:
         raise Changed(check.text(check.button), [(check.button, SURE)])
 
@@ -668,7 +727,7 @@ def _again(order: ctp.Order, entry: Entry | None, settings, files, reader, crm, 
     pdfs_before = [p.name for p in order.pdfs]
     ctp_number.mark_pdfs(order, order.order_id, files, changed)       # a PDF saved again has no number yet
     reason, names = ctp.reason(order), [p.name for p in order.pdfs]
-    fresh = ctp_again.check(order, reader, settings, today, entry)    # once more, just before sending
+    fresh = ctp_again.check(order, reader, settings, today, disk, entry)      # once more, just before sending
     if fresh.stale or [p.what for p in fresh.missing] != [p.what for p in check.missing]:
         raise Refusal("Пока Switcher готовил строку, этот заказ в CRM изменился. Ничего не внесено, нажмите F9 ещё "
                       "раз.")
@@ -690,7 +749,7 @@ def _again(order: ctp.Order, entry: Entry | None, settings, files, reader, crm, 
                             pdfs_before=pdfs_before, pdfs=names, company=plan.company,
                             company_from=plan.company_from, payment=plan.payment, discount=discount, rows=rows,
                             login=settings.crm_login, **where)
-    return Result(plan, _send(plan, rows, entry, reason, discount, reader, crm, journal, now))
+    return Result(order, _send(plan, rows, entry, reason, discount, reader, crm, journal, now), plan)
 
 
 def finish_move(entry: Entry, disk: ctp.Disk, files, journal: Journal, make_dir, renamed=None,

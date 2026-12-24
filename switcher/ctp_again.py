@@ -4,13 +4,18 @@ The owner (24.12.2026): a client cancels one job of several, the operator takes 
 plates again (F8) — «чтобы … сверялось с программой и заносило заново, если id повторяется, а количество
 поменялось … Может название файлов поменяться и количество тоже».
 
-Switcher adds rows to the CRM and never deletes them (the owner's rule), and a new row beside the old one
-would charge the company twice.  So a changed order is entered again only once its old rows are deleted in
-the CRM; until then the answer is which rows to delete.  And only an order the CRM has seen is entered from
-ГОТОВ: one without a row there, alive or deleted, may have been entered in a way Switcher can't recognise.
+A changed order keeps its row: Switcher puts the folder's number and file names into it on the CRM's page
+«Изменить услугу», as an operator does (the owner, the same day: «Операторы не имеют права удалять, они могут
+только менять существующее»).  A second row beside the first would charge the company twice, so nothing is
+added while the order has one.  What an operator has to decide is left to him: several rows, another size of
+plate, burning for a part of the plates.  A row only a director can delete.
+
+And only an order the CRM has seen is entered from ГОТОВ: one without a row there may have been entered in a
+way Switcher can't recognise.
 
 Order numbers repeat (the counter began again; one number was on two folders), so a row is the folder's own
-by the journal (this PC entered it), by a PDF name, or — all the names may have changed — by the client in them.
+by the journal (this PC entered it), by a PDF name, or — all the names may have changed — by the client in them;
+but not when its files lie in another folder with this number (an old folder copied for a new order).
 
 A folder with a number in the root of its day is compared the same way before it is entered: brought back
 there with other PDFs in it, it was entered a second time (its names were not in the CRM).
@@ -21,6 +26,7 @@ Nothing here changes anything: ctp_enter does the entering, Shift+F9 shows ``Che
 from __future__ import annotations
 
 import datetime
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -30,11 +36,12 @@ from .ctp_reader import CrmRow, client_words, reason_files
 
 PLATES, BURN = "пластины", "обжиг"
 SAME = "same"                 # the CRM has as many as the folder
-CHANGED = "changed"           # it has another number (or another size of plate): to be deleted there first
+CHANGED = "changed"           # it has another number (or another size of plate): to be put right there
 MISSING = "missing"           # it has none: to be entered
 LEFT = "left"                 # it has another number and that is the operator's doing: only told
+FIX_IN_CRM = "Исправить в CRM"
+SAME_ORDER = "Тот же заказ, исправить"      # the same, when not one file name is the CRM's
 ENTER_AGAIN = "Внести заново"
-OTHER_ORDER = "Это другой заказ"
 NAMES_SHOWN = 12
 
 
@@ -45,6 +52,17 @@ def count(row: CrmRow) -> int | float:
     except ValueError:
         raise Refusal(f"Не понял количество в строке CRM №{row.id}: «{row.quantity}».") from None
     return int(value) if value.is_integer() else value
+
+
+def _names(order: Order) -> list[str]:
+    """The folder's PDF names, with the numbers they have or will get."""
+    return [p.new_name.casefold() for p in order.pdfs]
+
+
+def _has(row: CrmRow, names: Iterable[str]) -> bool:
+    """One of these file names is in the row's «Причина»."""
+    reason = row.reason.casefold()
+    return any(name in reason for name in names)
 
 
 def _numbers(rows: Iterable[CrmRow]) -> str:
@@ -73,7 +91,7 @@ class Part:
     what: str
     want: int                                     # how many the folder has now (burning: 0 — none)
     rows: list[CrmRow]                            # in the CRM
-    deleted: CrmRow | None                        # the last one deleted there
+    deleted: CrmRow | None                        # the last one Switcher entered and the CRM has no more
     state: str = ""                               # "" — none there and none wanted
     resized: set[Format] = field(default_factory=set)     # the sizes in the CRM when they are not the folder's
 
@@ -86,7 +104,7 @@ class Part:
         if self.state == SAME:
             return f"{self.what}: {self.want} шт — то же самое"
         if self.state == MISSING:
-            was = f"строка удалена (было {count(self.deleted)} шт)" if self.deleted else "нет"
+            was = f"строку удалили (было {count(self.deleted)} шт)" if self.deleted else "нет"
             return f"{self.what}: в CRM {was}, {now}"
         line = f"{self.what}: в CRM {self.have} шт, {now}"
         if self.resized and self.want:
@@ -101,12 +119,14 @@ class Check:
     plates: Part
     burn: Part
     own: list[CrmRow]                             # the order's rows in the CRM
-    deleted: list[CrmRow]                         # … and those deleted there, the oldest first
+    deleted: list[CrmRow]                         # … and those that are there no more, the oldest first
     others: list[CrmRow]                          # in the CRM: the number and client, other files — another order?
     foreign: list[CrmRow]                         # in the CRM: the number, another client — another order
     lost: list[str]                               # names the CRM has and the folder has not
     added: list[str]                              # … and the other way round
-    renamed: bool = False                         # not one name in common
+    guessed: bool = False                         # some of its rows are known by the client only …
+    renamed: bool = False                         # … the plates' among them: not one name in common
+    twins: list[str] = field(default_factory=list)        # renamed: other folders this row may be of
     may_enter: bool = True                        # False: a folder of another day, and the settings say no
 
     @property
@@ -120,8 +140,19 @@ class Check:
 
     @property
     def stale(self) -> list[CrmRow]:
-        """The rows to delete in the CRM before the order may be entered again."""
+        """The rows with another number than the folder."""
         return [r for p in self.parts if p.state == CHANGED for r in p.rows]
+
+    @property
+    def fix(self) -> list[tuple[CrmRow, int]]:
+        """The rows Switcher can put right, each with the number it gets: the plates' only row, and the
+        burning's if it goes with the plates.  [] — nothing to put right, or it is for an operator."""
+        if len(self.plates.rows) != 1 or self.plates.resized or not (self.stale or self.lost or self.added):
+            return []
+        if self.twins:                    # it may be the other folder's row
+            return []
+        with_it = len(self.burn.rows) == 1 and self.burn.want and self.burn.state in (SAME, CHANGED)
+        return [(p.rows[0], p.want) for p in ([self.plates, self.burn] if with_it else [self.plates])]
 
     @property
     def by_hand(self) -> bool:
@@ -130,7 +161,7 @@ class Check:
 
     @property
     def missing(self) -> list[Part]:
-        """What is to be entered (once nothing is ``stale``)."""
+        """What is to be entered."""
         return [p for p in self.parts if p.state == MISSING]
 
     @property
@@ -158,7 +189,7 @@ class Check:
     @property
     def in_the_way(self) -> bool:
         """In the root of the day: what the CRM has keeps the folder from being entered as it is."""
-        return bool(self.stale or self.renamed or self.others and self.missing)
+        return bool(self.stale or self.guessed or self.others and self.missing)
 
     def doubt(self, half: bool = False) -> bool:
         """Nothing is in the way of entering, but an operator has to say that it is right.  ``half``: F9 was
@@ -168,8 +199,9 @@ class Check:
     @property
     def button(self) -> str:
         """What the window's button says."""
-        only = self.never and not self.stale and len(self.missing) == 1
-        return f"Внести {self.never[0].what}" if only else ENTER_AGAIN
+        if self.fix:
+            return SAME_ORDER if self.renamed else FIX_IN_CRM
+        return f"Внести {self.never[0].what}" if self.never and len(self.missing) == 1 else ENTER_AGAIN
 
     # -- what the operator reads -----------------------------------------------------------------------
 
@@ -187,7 +219,7 @@ class Check:
 
     def _title(self) -> str:
         if not self.known:
-            return f"В CRM нет строки этого заказа (id_{self.order.order_id}) — ни внесённой, ни удалённой."
+            return f"В CRM нет строки этого заказа (id_{self.order.order_id})."
         if self.stale:
             return "Количество в CRM не то, что в папке." if self.by_hand else "Заказ изменился после внесения в CRM."
         if self.never:
@@ -198,17 +230,22 @@ class Check:
             return "Строку этого заказа в CRM удалили, а заказ изменился."
         if self.plain:
             return "В CRM то же самое, вносить нечего."
-        return f"Количество в CRM то же — {self.plates.want} шт, заново не вношу."
+        if self.lost or self.added:
+            return f"Количество в CRM то же — {self.plates.want} шт, поменялись только имена файлов."
+        return f"Количество в CRM то же — {self.plates.want} шт."
 
     def _rows(self) -> list[str]:
         lines = []
-        for title, rows in (("В CRM сейчас:", self.own), ("Удалено в CRM:", [] if self.own and not self.missing
+        for title, rows in (("В CRM сейчас:", self.own), ("Было в CRM, теперь нет:", [] if self.own and not self.missing
                                                           else self.deleted[-2:])):
             if rows:
                 lines += ["", title] + [f"  {r.short()}" for r in rows]
         return lines
 
     def _warning(self) -> list[str]:
+        if self.twins:
+            return ["", (f"Ни одно имя файла не совпало, а папка с номером id_{self.order.order_id} есть ещё одна: "
+                         f"«{self.twins[0]}». Чья это строка в CRM, Switcher не знает.")]
         if self.renamed:
             return ["", ("Ни одно имя файла не совпало: проверьте, что это тот же заказ, а не другой с таким же "
                          "номером.")]
@@ -228,34 +265,58 @@ class Check:
         return lines
 
     def _what_f9_enters(self) -> str:
-        """«пластины 8 шт, обжиг 8 шт — на ACME LLC, П» (what is entered once nothing is in the way)."""
-        wanted = [p for p in self.parts if p.state in (MISSING, CHANGED) and p.want]
+        """«пластины 8 шт, обжиг 8 шт — на ACME LLC, П»."""
         payment = f", {self.base.payment}" if self.base.payment else ""
-        return ", ".join(f"{p.what} {p.want} шт" for p in wanted) + f" — на {self.base.company}{payment}"
+        return ", ".join(f"{p.what} {p.want} шт" for p in self.missing) + f" — на {self.base.company}{payment}"
+
+    def _what_is_put_right(self, press: str) -> list[str]:
+        rows = [row for row, _ in self.fix]
+        where = f"в {'строке' if len(rows) == 1 else 'строках'} {_numbers(rows)}"
+        if self.stale:
+            was = count(self.stale[0])
+            names = " и новые имена файлов" if self.lost or self.added else ""
+            lines = [(f"{press}: {where} станет {self.plates.want} шт вместо {was}{names}. Новая строка не появится: "
+                      "предприятие, Н/П, скидка и дата останутся, сумму и долг CRM пересчитает сама.")]
+        else:
+            lines = [f"{press}: {where} будут новые имена файлов. Количество и сумма не изменятся."]
+        if self.missing:
+            lines.append(f"Потом нажмите F9 ещё раз — внесётся {self._what_f9_enters()}.")
+        return lines
+
+    def _what_an_operator_puts_right(self) -> list[str]:
+        """Why Switcher doesn't do it, and how it is done by hand."""
+        by_hand = "В CRM это делается кнопкой «Изменить» у строки"
+        if self.plates.resized:
+            return [(f"Поменялся формат пластин: исправьте продукцию, количество и имена файлов руками. {by_hand} "
+                     f"{_numbers(self.plates.rows)}.")]
+        if len(self.plates.rows) > 1:
+            return [(f"Строк-пластин у заказа {len(self.plates.rows)}, какую из них менять, Switcher не знает. "
+                     f"Исправьте руками, чтобы вместе было {self.plates.want} шт. {by_hand}; удалить лишнюю может "
+                     "только директор.")]
+        return [(f"Исправьте руками количество обжига: {self.burn.want} шт. {by_hand} {_numbers(self.burn.rows)}. Потом "
+                 f"нажмите F9 — внесётся {self._what_f9_enters()}.")]
 
     def _what_to_do(self, button: str) -> list[str]:
-        press = f"нажмите «{button}»" if button else "нажмите F9 на этой папке"
-        by_hand = (f"внесите руками: папка от {self.order.location.day:%d.%m.%Y}, а папки прошлых дней F9 вносит, "
-                   "только если в настройках включено «Вносить папки прошлых дней». Дата новой строки в CRM в "
-                   "любом случае будет сегодняшняя.")
-        stale, strangers = self.stale, [f"  {r.short()}" for r in self.strangers]
+        press = f"нажмите «{button or self.button}»" if button else "нажмите F9 на этой папке"
         lines = []
-        if stale:
-            one = len(stale) == 1
-            lines += ["Если это ошибка:" if self.by_hand else "Что сделать:", (
-                f"  1. Удалите в CRM {'строку' if one else 'строки'} {_numbers(stale)}: Switcher сам строки не "
-                f"удаляет. Если {'её' if one else 'их'} оставить, предприятию посчитают и старое количество, и "
-                "новое.")]
-            if len(self.plates.rows) > 1 and any(count(r) == self.plates.want for r in self.plates.rows):
-                lines.append("      Если лишняя только одна из строк, удалите только её.")
-            lines.append(f"  2. {press[0].upper()}{press[1:]}: Switcher проверит, что "
-                         f"{'этой строки' if one else 'этих строк'} больше нет, и внесёт {self._what_f9_enters()}."
-                         if self.may_enter else f"  2. Заново {by_hand}")
+        if self.fix:
+            offered = "" if button else f" и в его окне «{self.button}»"
+            lines += self._what_is_put_right(press[0].upper() + press[1:] + offered)
+        elif self.twins:
+            lines.append(f"Если заказ тот же, исправьте строку {_numbers(self.own)} в CRM руками (кнопка «Изменить»).")
+        elif self.stale:
+            lines += self._what_an_operator_puts_right()
+        elif self.guessed and self.missing and not self.order.location.done:
+            lines.append(f"Если заказ тот же, перенесите папку в «ГОТОВ» и нажмите F9 там — внесётся "
+                         f"{self._what_f9_enters()}.")
         elif self.missing and not self.may_enter:
-            lines.append(f"Заново {by_hand}")
+            lines.append(f"Заново внесите руками: папка от {self.order.location.day:%d.%m.%Y}, а папки прошлых дней F9 "
+                         "вносит, только если в настройках включено «Вносить папки прошлых дней». Дата новой строки в "
+                         "CRM в любом случае будет сегодняшняя.")
         elif self.missing:
-            if strangers:
-                lines += ["С этим номером в CRM есть ещё строка, но с другими файлами:", *strangers,
+            if self.strangers:
+                lines += ["С этим номером в CRM есть ещё строка, но с другими файлами:",
+                          *(f"  {r.short()}" for r in self.strangers),
                           f"Если это другой заказ, {press}. Если этот же — не вносите: он уже в CRM."]
             elif self.never:
                 lines.append(f"Если {self.never[0].what} надо посчитать, {press}.")
@@ -264,20 +325,19 @@ class Check:
             else:
                 lines.append(f"{press[0].upper()}{press[1:]}, чтобы внести заново.")
             lines.append(f"Будет внесено: {self._what_f9_enters()}.")
-        elif strangers:
+        elif self.strangers:
             lines += [("С этим номером в CRM есть ещё строка того же заказчика, но с другими файлами (похоже, другой "
-                       "заказ):"), *strangers]
-        if self.renamed:
-            where = "" if button else "нажмите F9 и в его окне "
-            other = (f"{where}нажмите «{OTHER_ORDER}»" if not self.order.location.done
-                     else "верните папку в корень дня и нажмите F9 там")
-            lines.append(f"Если это другой заказ с таким же номером, {other} — внесётся как обычно.")
-        if self.burn.state == LEFT:
-            after = f" и нажмите F9 — внесётся {self.burn.want} шт" if self.burn.want else ""
-            if lines:
-                lines.append("")
-            lines.append("Обжиг в CRM внесён не так, как внесла бы F9, и Switcher его не трогает. Если это ошибка, "
-                         f"удалите в CRM строку {_numbers(self.burn.rows)}{after}.")
+                       "заказ):"), *(f"  {r.short()}" for r in self.strangers)]
+        if self.guessed and not (self.fix and not self.renamed):
+            back = ", верните папку в корень дня" if self.order.location.done else ""
+            lines.append(f"Если это другой заказ, уберите из имени папки номер «(id_{self.order.order_id})»{back} и "
+                         "нажмите F9: она получит свой номер и внесётся как обычно.")
+        if self.burn.rows and not self.burn.want:
+            lines.append(f"Обжига в папке больше нет, а в CRM он есть: строку {_numbers(self.burn.rows)} может удалить "
+                         "только директор.")
+        elif self.burn.state == LEFT:
+            lines.append(f"Обжиг в CRM внесён не на все пластины, Switcher его не трогает. Если это ошибка, исправьте "
+                         f"строку {_numbers(self.burn.rows)} руками: в CRM кнопка «Изменить».")
         return lines
 
     def text(self, button: str = "") -> str:
@@ -302,25 +362,28 @@ def compare(order: Order, rows: list[CrmRow], may_enter: bool = True, entered: I
     """The folder against the CRM's rows with its number (``Reader.order_rows``).  ``entered``: the numbers of
     the rows the journal has for this folder — its own, whatever the names in them."""
     entered = set(entered)
-    names = [p.new_name.casefold() for p in order.pdfs]
+    names = _names(order)
     clients = _clients(p.name for p in order.pdfs)
     named: list[CrmRow] = []
     alike: list[CrmRow] = []
     foreign: list[CrmRow] = []
     for row in rows:
-        reason = row.reason.casefold()
-        if row.id in entered or any(n in reason for n in names):
+        if row.id in entered or _has(row, names):
             named.append(row)
         elif clients & _clients(reason_files(row.reason)):
             alike.append(row)
-        elif not row.deleted:
+        else:
             foreign.append(row)
-    own = [r for r in named if not r.deleted]
-    others = [r for r in alike if not r.deleted]
-    renamed = False
-    if not named:                    # every name has changed: the client is what is left to go by
-        own, others, renamed = others, [], bool(others)
-    deleted = [r for r in named if r.deleted] or [r for r in alike if r.deleted]
+    own, others, guessed = [r for r in named if not r.deleted], alike, []
+    # every name has changed: the client is what is left to go by.  The plates and the burning each: a change
+    # that stopped half way leaves them with different names
+    for burning in (False, True):
+        if not any(r.burn == burning for r in named) and (order.burn or not burning):
+            by_client = [r for r in others if r.burn == burning]
+            own, others = own + by_client, [r for r in others if r.burn != burning]
+            guessed += by_client
+    own.sort(key=lambda r: r.id)
+    deleted = [r for r in named if r.deleted]
 
     def last(burn: bool) -> CrmRow | None:
         return next((r for r in reversed(deleted) if r.burn == burn), None)
@@ -338,23 +401,77 @@ def compare(order: Order, rows: list[CrmRow], may_enter: bool = True, entered: I
         before = plates.have if plates.rows else count(plates.deleted) if plates.deleted else None
         if burn.have == burn.want and not burn.resized:
             burn.state = SAME
-        elif plates.state != SAME and burn.have == before:
+        elif burn.want and plates.state != SAME and burn.have == before:
             burn.state = CHANGED         # for all the plates, as F9 enters it: it changes with them
         else:
-            burn.state = LEFT            # for a part of the plates, or without the word: an operator's decision
+            burn.state = LEFT            # for a part of the plates (an operator's decision), or no burning any
+                                         # more (a row only a director can delete)
     elif burn.want:
         burn.state = MISSING
 
-    source = own or deleted[-1:]
+    # the names in the CRM: not those of a row Switcher doesn't touch
+    source = [r for part in (plates, burn) if part.state != LEFT for r in part.rows] or deleted[-1:]
     reasons = [r.reason.casefold() for r in source]
     in_crm = list(dict.fromkeys(f for r in source for f in reason_files(r.reason)))
     lost = [f for f in in_crm if not any(n in f.casefold() for n in names)]
     added = [p.new_name for p in order.pdfs if not any(p.new_name.casefold() in reason for reason in reasons)]
     return Check(order, plates, burn, own, deleted, others, foreign, lost if source else [], added if source else [],
-                 renamed, may_enter)
+                 guessed=bool(guessed), renamed=bool(guessed) and (not named or not guessed[0].burn),
+                 may_enter=may_enter)
 
 
-def check(order: Order, reader, settings, today: datetime.date, entry=None) -> Check:
+def _day_folders(root: str, day: datetime.date, disk: ctp.Disk) -> list[str]:
+    """<root>\\<year>\\<month>\\<day> as it is spelled there."""
+    found = []
+    year = ctp.join(root, str(day.year))
+    for month in disk.list(year):
+        if month.is_dir and ctp.month_of(month.name) == day.month:
+            for item in disk.list(ctp.join(year, month.name)):
+                m = ctp.DAY.match(item.name.strip()) if item.is_dir else None
+                if m and (int(m.group(1)), int(m.group(2)), 2000 + int(m.group(3))) == (day.day, day.month, day.year):
+                    found.append(ctp.join(year, month.name, item.name))
+    return found
+
+
+def _other_folders(order: Order, day_path: str, disk: ctp.Disk, depth: int = 2) -> list[str]:
+    """The other folders of a day with this order's number (in its root, ГОТОВ, НА МАШИНАХ, НЕ ГОТОВ)."""
+    found = []
+    for item in disk.list(day_path):
+        path = ctp.join(day_path, item.name)
+        number = ctp.FOLDER_ID.search(item.name) if item.is_dir else None
+        if number and number.group(1) == order.order_id and path.casefold() != order.path.casefold():
+            found.append(path)
+        elif item.is_dir and depth and ctp.GROUP.match(item.name):
+            found += _other_folders(order, path, disk, depth - 1)
+    return found
+
+
+def folders_with_the_number(order: Order, rows: list[CrmRow], disk: ctp.Disk) -> dict[str, list[str]]:
+    """The other folders with this order's number, on its day and the days of these ``rows``: name → its PDFs.
+    An operator copies an old folder for a new order of the client, and its number goes along."""
+    days = {order.location.day}
+    for row in rows:
+        day = re.fullmatch(r"(\d\d)\.(\d\d)\.(\d{4})", row.date)
+        if day:
+            days.add(datetime.date(*map(int, reversed(day.groups()))))
+    found: dict[str, list[str]] = {}
+    try:
+        for day in days:
+            for day_path in _day_folders(order.location.root, day, disk):
+                for folder in _other_folders(order, day_path, disk):
+                    files = found.setdefault(ctp.split(folder)[1], [])
+                    for item in disk.list(folder):
+                        if item.is_dir and item.name.strip().casefold() == "pdf":
+                            files += [f.name.casefold() for f in disk.list(ctp.join(folder, item.name))
+                                      if f.name.lower().endswith(".pdf")]
+    except FileNotFoundError:                        # moved this very moment, or a day before the share began
+        pass
+    except OSError as exc:
+        raise Refusal(f"Не прочитать папки с номером id_{order.order_id}: {exc}") from None
+    return found
+
+
+def check(order: Order, reader, settings, today: datetime.date, disk: ctp.Disk, entry=None) -> Check:
     """Read the CRM and compare.  Refusal: the folder has no number, or the CRM can't be read.  ``entry``: the
     journal's (ctp_enter.Entry), if this PC entered the folder: its rows are looked for by their numbers."""
     if not order.order_id:
@@ -364,4 +481,14 @@ def check(order: Order, reader, settings, today: datetime.date, entry=None) -> C
             if r.id not in mine or entry.made(r)]
     if entry:
         rows = sorted(rows + entry.gone({r.id for r in rows}), key=lambda r: r.id)
-    return compare(order, rows, may_enter=settings.past_days or order.location.day == today, entered=mine)
+    unknown = [r for r in rows if r.id not in mine and not _has(r, _names(order))]
+    folders = folders_with_the_number(order, unknown, disk) if unknown else {}
+    # a row that names a PDF of another folder is that folder's; a folder without a row of its own may be the
+    # one an unknown row was entered for
+    theirs = {r.id for r in unknown if any(_has(r, files) for files in folders.values())}
+    result = compare(order, [r for r in rows if r.id not in theirs], entered=mine,
+                     may_enter=settings.past_days or order.location.day == today)
+    if result.renamed:
+        result.twins = [name for name, files in folders.items()
+                        if not any(_has(r, files) for r in rows if not r.burn)]
+    return result

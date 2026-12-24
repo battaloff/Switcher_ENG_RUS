@@ -6,7 +6,10 @@ that the CRM does its own checks, sums and balances.
 
 What the CRM keeps (table ``service``, one row per product of an order):
 - ``product_type`` "1" — plates, and their burning (a product of its own);
-- ``active`` 1 — not deleted; ``date`` — the text «ГГГГ.ММ.ДД»; ``payment_type`` 1 Н, 2 П;
+- a row that is there counts: only a director deletes one, and then it is gone (DELETE).  ``active`` says
+  nothing about that: the CRM sets it once, to 0 when the row was entered with «Отданная сумма» (that
+  payment waits for the director), and never reads it — a row taken for deleted by it was entered twice;
+- ``date`` — the text «ГГГГ.ММ.ДД»; ``payment_type`` 1 Н, 2 П;
 - ``reason`` — the PDF names, «\\r\\n +\\r\\n» between them (a browser sends a form's text box with
   CRLF), HTML-encoded by the CRM (``check_value``: ``&#039;``, ``&amp;``, ``&#92;``…);
 - ``company`` → ``company.id`` (whose ``name`` is encoded the same way), ``product_name`` →
@@ -177,7 +180,8 @@ class CrmRow:
     user: str = ""
     summ: str = ""
     discount: str = ""
-    deleted: bool = False      # ``active`` is not 1: the CRM doesn't count it (as in every query here)
+    company_id: int = 0        # for the address of its page «Изменить услугу»
+    deleted: bool = False      # the CRM doesn't have it any more: made from the journal (ctp_enter.Entry.gone)
 
     @property
     def burn(self) -> bool:
@@ -259,7 +263,7 @@ def _like(value: str) -> str:
 
 
 ROW_SQL = ("SELECT s.id, s.date, c.name, p.product_name, s.product_capacity, s.reason, s.payment_type, u.name,"
-           " s.product_summ, s.discount, s.active = 1"
+           " s.product_summ, s.discount, s.company"
            " FROM service s LEFT JOIN company c ON c.id = s.company"
            " LEFT JOIN product p ON p.id = s.product_name LEFT JOIN users u ON u.id = s.user_id")
 
@@ -267,7 +271,7 @@ ROW_SQL = ("SELECT s.id, s.date, c.name, p.product_name, s.product_capacity, s.r
 def _row(r) -> CrmRow:
     pay = int(r[6]) if str(r[6]).strip().isdigit() else 0
     return CrmRow(int(r[0]), crm_date(text(r[1])), text(r[2]), text(r[3]), text(r[4]), text(r[5]),
-                  PAYMENT.get(pay, ""), text(r[7]), text(r[8]), text(r[9]), not r[10])
+                  PAYMENT.get(pay, ""), text(r[7]), text(r[8]), text(r[9]), int(r[10] or 0))
 
 
 class ReadFailed(Refusal):
@@ -338,15 +342,14 @@ class Reader:
 
     def check(self) -> str:
         """For the settings' «Проверить»: reads, and says what it read."""
-        rows = self.query("SELECT COUNT(*), MAX(s.date) FROM service s WHERE s.product_type = %s AND s.active = 1",
-                          (PLATES,))
+        rows = self.query("SELECT COUNT(*), MAX(s.date) FROM service s WHERE s.product_type = %s", (PLATES,))
         count, last = rows[0] if rows else (0, "")
         return f"Связь есть: строк-пластин {count}, последняя — {crm_date(text(last))}."
 
     def entered(self, names: list[str], order_id: str, today: datetime.date) -> list[CrmRow]:
         """Plate (and burning) rows of the last ENTERED_DAYS whose «Причина» has one of these PDF names
         (with the number).  Numbers repeat, so the number alone decides nothing: it only narrows."""
-        rows = self.query(ROW_SQL + " WHERE s.product_type = %s AND s.active = 1 AND s.date >= %s"
+        rows = self.query(ROW_SQL + " WHERE s.product_type = %s AND s.date >= %s"
                           " AND s.reason LIKE %s ESCAPE '!' ORDER BY s.id",
                           (PLATES, since(today, ENTERED_DAYS), _like(f"(id_{order_id}_")))
         wanted = [n.casefold() for n in names]
@@ -359,10 +362,10 @@ class Reader:
         return found
 
     def order_rows(self, order_id: str, day: datetime.date, ids: Iterable[int] = ()) -> list[CrmRow]:
-        """Every plate (and burning) row with this number since the folder's ``day``, the deleted ones too:
-        what a folder entered before is compared with (ctp_again decides which of them are its own).  Also a
-        row entered by hand with the folder's name, «(id_00042)», instead of the PDFs'.  And the rows ``ids``
-        (those the journal knows), whatever became of their text."""
+        """Every plate (and burning) row with this number since the folder's ``day``: what a folder entered
+        before is compared with (ctp_again decides which of them are its own).  Also a row entered by hand with
+        the folder's name, «(id_00042)», instead of the PDFs'.  And the rows ``ids`` (those the journal knows),
+        whatever became of their text."""
         rows = self.query(ROW_SQL + " WHERE s.product_type = %s AND s.date >= %s"
                           " AND s.reason LIKE %s ESCAPE '!' ORDER BY s.id",
                           (PLATES, since(day, ORDER_DAYS_BEFORE), _like(f"id_{order_id}")))
@@ -370,6 +373,10 @@ class Reader:
         if more:
             rows += self.query(ROW_SQL + f" WHERE s.id IN ({', '.join(['%s'] * len(more))})", more)
         return sorted(map(_row, rows), key=lambda row: row.id)
+
+    def row(self, row_id: int) -> CrmRow | None:
+        rows = self.query(ROW_SQL + " WHERE s.id = %s", (row_id,))
+        return _row(rows[0]) if rows else None
 
     def history(self, today: datetime.date) -> History:
         """Whose each client is, from the plate rows of HISTORY_DAYS (kept CACHE_SECONDS)."""
@@ -379,7 +386,7 @@ class Reader:
             if cached and cached[1] == (today, special) and self._clock() - cached[0] < CACHE_SECONDS:
                 return cached[2]
             rows = self.query("SELECT s.reason, c.name FROM service s JOIN company c ON c.id = s.company"
-                              " WHERE s.product_type = %s AND s.active = 1 AND s.date >= %s",
+                              " WHERE s.product_type = %s AND s.date >= %s",
                               (PLATES, since(today, HISTORY_DAYS)))
             history = History(((text(reason), text(company)) for reason, company in rows), special)
             self._history = (self._clock(), (today, special), history)
@@ -388,7 +395,7 @@ class Reader:
     def payment(self, company: str) -> str | None:
         """Н or П: as in the company's last plate row (None: it has none)."""
         rows = self.query("SELECT s.payment_type FROM service s JOIN company c ON c.id = s.company"
-                          " WHERE c.name IN (%s, %s) AND s.product_type = %s AND s.active = 1"
+                          " WHERE c.name IN (%s, %s) AND s.product_type = %s"
                           " ORDER BY s.id DESC LIMIT 1", (encoded(company), company.strip(), PLATES))
         if not rows:
             return None
@@ -421,7 +428,7 @@ class Reader:
 
     def rows_after(self, row_id: int, company: str) -> list[CrmRow]:
         """Plate rows added after ``row_id`` for this company (did a POST that got no answer land?)."""
-        return [_row(r) for r in self.query(ROW_SQL + " WHERE s.id > %s AND s.product_type = %s AND s.active = 1"
+        return [_row(r) for r in self.query(ROW_SQL + " WHERE s.id > %s AND s.product_type = %s"
                                             " AND c.name IN (%s, %s) ORDER BY s.id",
                                             (row_id, PLATES, encoded(company), company.strip()))]
 

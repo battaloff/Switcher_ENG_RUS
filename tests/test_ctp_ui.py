@@ -164,21 +164,17 @@ def test_f9_in_done_compares_and_says_so_with_a_tip():
     assert s.windows == [] and len(w.form.posts) == 2
 
 
-def test_a_changed_order_goes_in_again_by_the_windows_button():
+def test_a_changed_order_is_put_right_by_the_windows_button():
     w, s = changed_in_done()
     s.press("show")
     assert "Нажмите F9 на этой папке" in s.windows[-1][0] and s.windows[-1][0].startswith("F9 сейчас выключена")
     s.press()
     text, error, actions = s.windows[-1]
     assert not error and "пластины: в CRM 8 шт, в папке 4 шт" in text
-    assert [label for label, _ in actions] == ["Внести заново"]
-    actions[0][1]()                                  # too early: the rows are still in the CRM
-    text, _error, actions = s.windows[-1]
-    assert text.startswith("Старая строка ещё в CRM") and len(w.form.posts) == 2
-    w.db.db.execute("UPDATE service SET active = 0 WHERE id > 3")
+    assert [label for label, _ in actions] == ["Исправить в CRM"] and w.form.changes == []
     actions[0][1]()
-    assert w.form.posts[2:] == [("ACME LLC", "1", 4, "П"), ("ACME LLC", "2", 4, "П")]
-    assert s.tips[-1].startswith("id_63215 · внесено заново: ACME LLC · 1030 x 790 · 4 шт (было 8) + обжиг")
+    assert w.form.changes == [(5, 4), (4, 4)] and len(w.form.posts) == 2             # the same rows, none added
+    assert s.tips[-1].startswith("id_63215 · исправлено в CRM: ACME LLC · 1030 x 790 · 4 шт (было 8) + обжиг")
     assert s.copied == ["1030-790_4_acme panch_box one (id_63215_01).pdf"]
     assert s.keys._busy.acquire(blocking=False)      # the key works again
 
@@ -191,7 +187,7 @@ def test_a_changed_order_in_the_root_of_the_day_offers_the_move_too():
     s = Screen(w, name)
     s.press()
     _text, _error, actions = s.windows[-1]
-    assert [label for label, _ in actions] == ["Внести заново", "Перенести в ГОТОВ"]
+    assert [label for label, _ in actions] == ["Исправить в CRM", "Перенести в ГОТОВ"]
     actions[1][1]()                                  # the CRM is right, the operator says: only the move is left
     assert name in w.day["ГОТОВ"] and s.tips[-1] == "Перенесена в «ГОТОВ»." and len(w.form.posts) == 2
 

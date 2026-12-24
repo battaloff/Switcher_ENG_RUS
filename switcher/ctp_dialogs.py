@@ -252,8 +252,9 @@ class DonePage:
         self.w = window
         self.frame = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
         fonts = window.fonts
-        ctk.CTkLabel(self.frame, text="Что F9 внёс в CRM с этого компьютера. Строку из CRM Switcher не удаляет: "
-                                      "это делают в CRM.", font=fonts["small"], text_color=MUTED, anchor="w",
+        ctk.CTkLabel(self.frame, text="Что F9 внесла и исправила в CRM с этого компьютера. Строку из CRM Switcher "
+                                      "не удаляет: это может только директор.", font=fonts["small"], text_color=MUTED,
+                     anchor="w",
                      justify="left", wraplength=600).pack(fill="x", pady=(10, 6))
         top = ctk.CTkFrame(self.frame, fg_color="transparent")
         top.pack(fill="x", pady=(0, 8))
@@ -294,7 +295,10 @@ class DonePage:
             ctk.CTkLabel(self.list, text="Ничего не нашлось." if search.strip() else "Пока ничего не внесено.",
                          text_color=MUTED, anchor="w").pack(fill="x", pady=8)
             return
+        newer: set[int] = set()         # the CRM rows of the entries above: this one's folder is theirs now
         for entry in self.entries:
+            old = bool(entry.crm_rows) and newer.issuperset(entry.crm_rows)
+            newer.update(entry.crm_rows)
             card = self.w._card(self.list)
             card.pack_configure(pady=(0, 6))
             ctk.CTkLabel(card, text=entry_line(entry), font=self.w.fonts["body"], anchor="w", justify="left",
@@ -302,7 +306,7 @@ class DonePage:
             row = ctk.CTkFrame(card, fg_color="transparent")
             row.pack(fill="x", padx=12, pady=(0, 8))
             self.w._button(row, "Подробнее", lambda e=entry: self.details(e), width=110, height=28).pack(side="left")
-            if entry.deleted:           # entered again since (that entry has the buttons), or cancelled
+            if old or entry.deleted:    # put right or entered again since (that entry has the buttons), or cancelled
                 continue
             if entry.folder_done:
                 self.w._button(row, "Вернуть в корень дня", lambda e=entry: self.back(e), width=170,
@@ -325,7 +329,7 @@ class DonePage:
 
     def back(self, entry: Entry) -> None:
         if not messagebox.askyesno("Switcher", "Вернуть папку из «ГОТОВ» в корень дня?\n\nСтрока в CRM останется: "
-                                   "её удаляют в CRM.", parent=self.w):
+                                   "удалить её может только директор.", parent=self.w):
             return
         self._run(lambda files, disk: take_back(entry, disk, files, self.journal(), _renamed()),
                   "Возвращена в корень дня: {}")

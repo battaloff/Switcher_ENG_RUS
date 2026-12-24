@@ -250,10 +250,10 @@ def preview(path: str, settings: CtpCrm, disk: ctp.Disk, today: datetime.date | 
         if reader is None:
             raise Refusal("Папка в «ГОТОВ» — внесена раньше. Чтобы сверить её с CRM, заполните «Чтение CRM» в "
                           "настройках Switcher.")
-        return ctp_again.check(order, reader, settings, today)
+        return ctp_again.check(order, reader, settings, today, disk)
     if order.order_id and reader is not None:
         try:
-            check = ctp_again.check(order, reader, settings, today)
+            check = ctp_again.check(order, reader, settings, today, disk)
         except ReadFailed:
             pass                       # the plan says it below
         else:

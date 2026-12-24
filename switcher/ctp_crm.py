@@ -16,7 +16,12 @@ The addresses and fields are those of the CRM's own pages:
   redirect to ``result=add_success``; anything else is an error, its text from the page's
   ``alert-error`` block.  The redirect is not followed.  Switcher also sends ``over_limit_ok=1`` (the
   owner: a debt over the company's limit must not stop F9): a CRM that knows it enters the row anyway
-  and says so with ``over_limit=1`` in the redirect; an older add_service.php refuses as before.
+  and says so with ``over_limit=1`` in the redirect; an older add_service.php refuses as before;
+- another quantity or other file names in a row that is there — its page «Изменить услугу»
+  (``page=edit_service&id=<company>&service_id=<row>``, form action ``action=update_service&id=<row>``):
+  every field goes back as the page has it but for those two, so the company, Н/П, the discount and the date
+  stay and the CRM counts the sum and the balance again.  Success: ``result=edit_success`` (older ones:
+  ``add_success``).  Operators may change rows; only a director may delete one.
 
 A POST that got no answer is never sent again: the row may be in the CRM already (``NoAnswer``; the
 caller looks for it through the database).
@@ -25,6 +30,7 @@ caller looks for it through the database).
 from __future__ import annotations
 
 import html
+import html.parser
 import http.cookiejar
 import re
 import urllib.error
@@ -41,11 +47,15 @@ MAY_ENTER = ("menezher", "director", "accountant")
 ROLE_NAMES = {"menezher": "оператор", "director": "директор", "accountant": "бухгалтер", "operator": "менеджер"}
 FORM_FIELDS =("company_name", "product_type", "product_name", "product_capacity", "reason", "discount",
                "payment_type", "paid_summ", "width", "height")
+EDIT_PAGE = "index.php?page=edit_service&id={company}&service_id={row}&back=index.php%3Fpage%3Dservice"
+EDIT_FIELDS = ("company_name", "product_name", "payment_type", "discount", "product_capacity", "reason", "date")
+EDITED = re.compile(r"[?&]result=(?:edit|add)_success(?:[&#]|$)")
 PLATES = "1"
 PAYMENT_CODE = {"Н": "1", "П": "2"}
 LOGIN_PAGE = re.compile(r"""name=["']?authoriz_submit""", re.IGNORECASE)
 OPTION = re.compile(r"""<option\s+value=["']([^"']*)["'][^>]*>(.*?)</option>""", re.IGNORECASE | re.DOTALL)
 ALERT_ERROR = re.compile(r"""alert-error.*?</strong>(.*?)</div>""", re.IGNORECASE | re.DOTALL)
+ALERT_WARNING = re.compile(r"""alert-block.*?</strong>(.*?)</div>""", re.IGNORECASE | re.DOTALL)
 OVER_LIMIT = re.compile(r"[?&]over_limit=1(?:&|$)")
 LIMIT_REFUSED = re.compile(r"больше\s+лимита", re.IGNORECASE)    # «Долг предприятия больше лимита. …»
 TAG = re.compile(r"<[^>]+>")
@@ -71,8 +81,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _page_error(text: str) -> str:
-    m = ALERT_ERROR.search(text)
+def _page_error(text: str, alert: re.Pattern = ALERT_ERROR) -> str:
+    m = alert.search(text)
     return " ".join(html.unescape(TAG.sub(" ", m.group(1))).split()) if m else ""
 
 
@@ -82,6 +92,68 @@ def form_names(page: str, form: str = "form_service") -> set[str]:
     if not m:
         return set()
     return set(re.findall(r"""<(?:input|select|textarea)[^>]*\bname=["']?([\w\[\]]+)""", m.group(1), re.IGNORECASE))
+
+
+class EditForm(html.parser.HTMLParser):
+    """The form of a row's page «Изменить услугу», read as a browser sends it: ``action`` and ``fields``."""
+
+    def __init__(self, page: str):
+        super().__init__(convert_charrefs=True)
+        self.action = ""
+        self.fields: dict[str, str] = {}
+        self._inside = False
+        self._select = self._textarea = ""
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        name = a.get("name", "")
+        if tag == "form":
+            self._inside = "action=update_service" in a.get("action", "")
+            if self._inside:
+                self.action = a["action"]
+        elif not self._inside:
+            return
+        elif tag == "input" and name:
+            kind = a.get("type", "text").lower()
+            if kind in ("radio", "checkbox"):
+                if "checked" in a:
+                    self.fields[name] = a.get("value", "on")
+            elif kind not in ("submit", "button", "reset", "image", "file"):
+                self.fields[name] = a.get("value", "")
+        elif tag == "select":
+            self._select = name
+        elif tag == "option" and self._select:
+            if "selected" in a or self._select not in self.fields:       # the first one, unless one is selected
+                self.fields[self._select] = a.get("value", "")
+        elif tag == "textarea" and name:
+            self._textarea = name
+            self.fields[name] = ""
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._inside = False
+        elif tag == "select":
+            self._select = ""
+        elif tag == "textarea":
+            self._textarea = ""
+
+    def handle_data(self, data):
+        if self._textarea:
+            self.fields[self._textarea] += data
+
+
+def _number(text: str) -> float | None:
+    try:
+        return float(text.strip().replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _crlf(reason: str) -> str:
+    """A browser sends a text box's lines with CRLF, and the CRM keeps them so."""
+    return reason.replace("\r\n", "\n").replace("\n", "\r\n")
 
 
 class Crm:
@@ -129,6 +201,9 @@ class Crm:
         s = self.settings
         if not s.crm_login.strip() or not s.crm_password:
             raise CrmFailed("Не заданы логин и пароль CRM: укажите их в настройках Switcher.")
+        # with the old session still alive the CRM doesn't look at the login: it just shows its first page.  The
+        # check of the next morning was then refused as «CRM не пускает», all day long (every try renews it)
+        self.jar.clear()
         r = self._call("index.php", {"login": s.crm_login.strip(), "password": secrets.reveal(s.crm_password),
                                      "authoriz_submit": ""})
         if r.status in (301, 302, 303) and "signin" not in r.location:
@@ -192,37 +267,63 @@ class Crm:
             raise CrmFailed(f"CRM не дала скидку предприятия «{company}» (ответ «{value[:40]}»).")
         return value
 
-    # -- the one that does ---------------------------------------------------------------------------
+    # -- those that do -------------------------------------------------------------------------------
+
+    def _post(self, path: str, fields: dict) -> Response:
+        """A POST that changes the CRM.  NoAnswer: it may have landed — never send it again blindly."""
+        if not self.logged_in:
+            self.login()
+        for attempt in (1, 2):
+            try:
+                r = self._send(path, fields)
+            except OSError as exc:      # no network, a timeout (URLError and TimeoutError are OSErrors)
+                raise NoAnswer(str(getattr(exc, "reason", exc))) from None
+            if r.status in (301, 302, 303) or not LOGIN_PAGE.search(r.text):
+                return r
+            if attempt == 1:
+                # the session had ended: the CRM showed the login page and ran nothing — log in, send again
+                self.logged_in = False
+                self.login()
+        raise CrmFailed("CRM не входит: после входа снова страница входа.")
+
+    def change_service(self, row, quantity: int, reason: str) -> None:
+        """Another quantity and other file names in the CRM's ``row`` (CrmRow), as the operator does it on the
+        row's page.  CrmFailed: the CRM refused, or its page is not what it was (nothing changed)."""
+        page = self._page(EDIT_PAGE.format(company=row.company_id, row=row.id))
+        form = EditForm(page)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(form.action).query)
+        if query.get("id") != [str(row.id)]:
+            said = _page_error(page) or _page_error(page, ALERT_WARNING)
+            raise CrmFailed(f"CRM не открыла строку №{row.id} для изменения" + (f": {said}" if said else
+                            " — похоже, у этого входа нет права менять услуги."))
+        missing = [f for f in EDIT_FIELDS if not form.fields.get(f, "").strip() and f != "reason"]
+        if missing or "reason" not in form.fields:
+            raise CrmFailed(f"Форма «Изменить услугу» в CRM изменилась или строка №{row.id} заполнена не вся (нет: "
+                            + ", ".join(missing or ["reason"]) + "). Исправьте строку в CRM руками.")
+        if _number(form.fields["product_capacity"]) != _number(row.quantity):
+            raise CrmFailed(f"В CRM у строки №{row.id} уже другое количество ({form.fields['product_capacity']} шт). "
+                            "Нажмите F9 ещё раз.")
+        r = self._post(form.action, {**form.fields, "product_capacity": str(quantity), "reason": _crlf(reason)})
+        if r.status not in (301, 302, 303) or not EDITED.search(r.location):
+            raise CrmFailed(f"CRM не изменила строку №{row.id}: "
+                            + (_page_error(r.text) or f"ответ {r.status} без текста ошибки."))
 
     def add_service(self, company: str, product: Product, quantity: int, reason: str, discount: str,
                     payment: str) -> bool:
         """One row, as the form sends it; True: entered over the company's debt limit.  CrmFailed: the CRM
         refused (nothing added); NoAnswer: unknown."""
-        if not self.logged_in:
-            self.login()
         fields = {"company_name": company, "product_type": PLATES, "product_name": product.option,
                   "product_capacity": str(quantity), "surface": "", "discount": discount,
-                  # a browser sends a text box's lines with CRLF, and the CRM keeps them so
-                  "reason": reason.replace("\r\n", "\n").replace("\n", "\r\n"),
+                  "reason": _crlf(reason),
                   "payment_type": PAYMENT_CODE[payment], "product_summ": "", "paid_summ": "0",
                   "width": "0", "height": "0",
                   "over_limit_ok": "1"}     # not in the form: the CRM's own addition for F9
-        for attempt in (1, 2):
-            try:
-                r = self._send("index.php?page=service&action=add_service", fields)
-            except OSError as exc:      # no network, a timeout (URLError and TimeoutError are OSErrors)
-                raise NoAnswer(str(getattr(exc, "reason", exc))) from None
-            if r.status in (301, 302, 303) and "result=add_success" in r.location:
-                return bool(OVER_LIMIT.search(r.location))
-            if LOGIN_PAGE.search(r.text) and attempt == 1:
-                # the session had ended: the CRM showed the login page and ran nothing — log in, send again
-                self.logged_in = False
-                self.login()
-                continue
-            error = _page_error(r.text)
-            if LIMIT_REFUSED.search(error):
-                raise CrmFailed(f"CRM не вносит сверх лимита долга: на сервере старая add_service.php "
-                                f"(ответ CRM: «{error}»).")
-            raise CrmFailed("CRM не добавила строку: " + (error or f"ответ {r.status} без текста ошибки — "
-                                                          "похоже, у этого входа нет права вносить услуги."))
-        raise CrmFailed("CRM не входит: после входа снова страница входа.")
+        r = self._post("index.php?page=service&action=add_service", fields)
+        if r.status in (301, 302, 303) and "result=add_success" in r.location:
+            return bool(OVER_LIMIT.search(r.location))
+        error = _page_error(r.text)
+        if LIMIT_REFUSED.search(error):
+            raise CrmFailed(f"CRM не вносит сверх лимита долга: на сервере старая add_service.php "
+                            f"(ответ CRM: «{error}»).")
+        raise CrmFailed("CRM не добавила строку: " + (error or f"ответ {r.status} без текста ошибки — "
+                                                      "похоже, у этого входа нет права вносить услуги."))

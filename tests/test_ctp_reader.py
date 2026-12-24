@@ -26,7 +26,7 @@ class FakeCrm:
             CREATE TABLE company (id INTEGER PRIMARY KEY, name TEXT);
             CREATE TABLE product (id INTEGER PRIMARY KEY, product_name TEXT);
             CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
-            CREATE TABLE service (id INTEGER PRIMARY KEY, user_id INT, company INT, product_type TEXT,
+            CREATE TABLE service (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INT, company INT, product_type TEXT,
                 product_name TEXT, product_capacity TEXT, discount TEXT, reason TEXT, payment_type INT,
                 product_summ TEXT, date TEXT, active INT);
         """)
@@ -46,7 +46,7 @@ class FakeCrm:
         """A row as the CRM stores it: names HTML-encoded, CRLF between the files."""
         self.db.execute("INSERT INTO service (user_id, company, product_type, product_name, product_capacity,"
                         " discount, reason, payment_type, product_summ, date, active) VALUES (1,?,?,?,?,?,?,?,?,?,?)",
-                        (self.company(ctp_reader.encoded(company)), kind, str(product), str(quantity), "10%",
+                        (self.company(ctp_reader.encoded(company)), kind, str(product), str(quantity), "10",
                          ctp_reader.encoded(reason), pay, "100.000", date, active))
 
     def connect(self):
@@ -150,7 +150,6 @@ def test_already_entered_is_found_by_a_pdf_name_not_by_the_number():
     crm.add("ACME LLC", mine + CRLF + "745-605_4_acme_two (id_00042_02).pdf", date="2026.11.20")
     crm.add("OTHER", "510-400_4_beta_job (id_00042_01).pdf")      # the same number, another order
     crm.add("ACME LLC", mine, date="2026.09.01")                   # older than 60 days
-    crm.add("ACME LLC", mine, active=0)                            # deleted
     found = reader_for(crm).entered([mine], "00042", DAY)
     assert [(r.company, r.date, r.quantity, r.user, r.payment) for r in found] == [
         ("ACME LLC", "20.11.2026", "4", "Operator One", "П")]
@@ -158,18 +157,32 @@ def test_already_entered_is_found_by_a_pdf_name_not_by_the_number():
     assert reader_for(crm).entered(["745-605_4_acme_three (id_00042_03).pdf"], "00042", DAY) == []
 
 
-def test_every_row_of_a_number_the_deleted_ones_too():
+def test_a_row_entered_with_a_payment_is_entered():
+    # the CRM sets active to 0 when «Отданная сумма» was typed (the payment waits for the director) and never
+    # looks at it: such a row counts like any other.  It was taken for a deleted one, and F9 could enter the
+    # order a second time
+    crm = FakeCrm()
+    crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.05", pay=1, active=0)
+    r = reader_for(crm)
+    assert [row.id for row in r.entered([file("acme", order="00042")], "00042", DAY)] == [1]
+    assert [row.id for row in r.order_rows("00042", DAY)] == [1] and not r.order_rows("00042", DAY)[0].deleted
+    assert r.payment("ACME LLC") == "Н" and r.history(DAY).company("acme").company == "ACME LLC"
+    assert [row.id for row in r.rows_after(0, "ACME LLC")] == [1] and "строк-пластин 1" in r.check()
+
+
+def test_every_row_of_a_number():
     crm = FakeCrm()
     crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.01")            # before the folder's day − 3
-    crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.02", active=0)
+    crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.02")
     crm.add("BETA ONE", file("beta", order="00042"), date="2026.12.05", quantity=6)
     crm.add("ACME LLC", "ACME (id_00042) 4 pl", date="2026.12.07")                  # the folder's name, by hand
     crm.add("ACME LLC", file("acme", order="00043"), date="2026.12.05")
     crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.05", kind="3")   # not plates
     rows = reader_for(crm).order_rows("00042", DAY)
-    assert [(r.id, r.company, r.deleted) for r in rows] == [(2, "ACME LLC", True), (3, "BETA ONE", False),
-                                                            (4, "ACME LLC", False)]
-    assert not any(r.deleted for r in reader_for(crm).entered([file("beta", order="00042")], "00042", DAY))
+    assert [(r.id, r.company, r.company_id) for r in rows] == [(2, "ACME LLC", 1), (3, "BETA ONE", 2),
+                                                               (4, "ACME LLC", 1)]
+    assert [r.id for r in reader_for(crm).order_rows("00042", DAY, [1, 3, 99])] == [1, 2, 3, 4]
+    assert reader_for(crm).row(3).quantity == "6" and reader_for(crm).row(99) is None
 
 
 def test_the_payment_is_as_in_the_last_plate_row():

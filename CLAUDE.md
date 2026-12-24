@@ -148,15 +148,23 @@ window; button work runs on its own thread). Its hotkeys are swallowed in
 
 **«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer (`ctp_ui.CrmKeys`, on a thread of its own):
 `ctp.read_order` (the folder's rules, pure), `ctp_number` (F7's counter and renaming), `ctp_reader` (the CRM's
-MySQL, SELECT only; `active = 1` is a row that counts), `ctp_run` (the plan, Shift+F9's text), `ctp_crm` (the
-CRM's form over HTTP: it can only add a row), `ctp_enter.enter` (one press, the journal in the profile, the
-fuse), `ctp_again` (a folder entered before against the CRM). It is money: two living rows for one order charge
-the company twice, so nothing is entered beside a living row of the same order, the CRM is asked rather than the
-journal, and any doubt is a window with a button. Order numbers repeat — never decide by the number alone. After
-changing any of it, try random chains of what operators do (change the folder, delete rows, lose answers, two
-PCs) against the invariant «no row is added beside a living one of the order»: that found four holes the
-hand-written tests had not. The CRM, the share and the owner's data are never reachable from a cloud session,
-and no real names, addresses or paths go into this public repository.
+MySQL, SELECT only), `ctp_run` (the plan, Shift+F9's text), `ctp_crm` (the CRM's own forms over HTTP: add a row,
+change a row on «Изменить услугу»), `ctp_enter.enter` (one press, the journal in the profile, the fuse),
+`ctp_again` (a folder entered before against the CRM). It is money: two rows for one order charge the company
+twice, so nothing is added beside a row of the same order, another order's row is never changed, the CRM is
+asked rather than the journal, and a doubt is a window that says what to do. Order numbers repeat (and are copied
+along with a folder) — never decide by the number alone.
+Facts of the CRM, from its code: every row of `service` counts; only a director deletes one, and then it is gone;
+`service.active` is 0 when the row was entered with «Отданная сумма» and is never read (a filter `active = 1`
+lost such rows and let an order in twice); operators may change a row; a change makes the CRM count the sum and
+the balance, but not the stock; a POST of the login with a live session is answered by the first page (200), so
+`login` starts with an empty cookie jar. The CRM's code is in a private repository of the owner (find it with
+`list_repos`, attach it for reading, quote none of it here): run it against a made-up database with `php -S` and
+MariaDB in the container and try `ctp_crm`/`ctp_enter` on it before a release. Then try random chains of what
+operators do (change the folder, copy it with its number, lose answers, two PCs, a careless click on the first
+button) against the invariants above: that found what the hand-written tests had not. The live CRM, the share
+and the owner's data are never reachable from a cloud session, and no real names, addresses or paths go into this
+public repository.
 
 **CorelDRAW docker.** The user's docker «POLITEXT» was made by «Corel Docker Studio» (a .NET tool;
 not on GitHub, not found on their PC) and lives in `C:\Program Files\Corel\CorelDRAW Graphics

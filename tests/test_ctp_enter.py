@@ -17,7 +17,7 @@ from switcher import ctp_enter, ctp_run
 from switcher.ctp import Product, Refusal
 from switcher.ctp_crm import CrmFailed, NoAnswer
 from switcher.ctp_enter import Choice, Journal, NotMoved, enter
-from switcher.ctp_reader import Reader
+from switcher.ctp_reader import Reader, encoded
 
 PRODUCTS = [Product("1", "1030 x 790 - 0.30-/10.08.2026", "50", "40"), Product("2", "обжиг офсет. форм А1", "5", "4")]
 FOLDER = "ACME + обжиг     8 pl"
@@ -29,7 +29,7 @@ class FakeForm:
     """The CRM's form: a row goes into the database.  ``fail`` / ``lose``: what happens to the next posts."""
 
     def __init__(self, db: FakeDb):
-        self.db, self.posts, self.script = db, [], []
+        self.db, self.posts, self.changes, self.script = db, [], [], []
         self.asked_discount, self.sent_discount, self.discount_now = [], [], "10"
 
     def products(self):
@@ -51,6 +51,18 @@ class FakeForm:
         if what in ("landed", "lost"):
             raise NoAnswer("timed out")
         return what == "over"          # entered over the company's debt limit (the CRM's over_limit=1)
+
+    def change_service(self, row, quantity, reason):
+        """The CRM's page «Изменить услугу»: the same row, another quantity and other names."""
+        self.changes.append((row.id, quantity))
+        what = self.script.pop(0) if self.script else "ok"
+        if what == "refuse":
+            raise CrmFailed(f"CRM не изменила строку №{row.id}: Скидка должна быть числом от 0 до 100.")
+        if what != "lost":
+            self.db.db.execute("UPDATE service SET product_capacity = ?, reason = ?, product_summ = ? WHERE id = ?",
+                               (str(quantity), encoded(reason.replace("\n", "\r\n")), str(quantity * 1000), row.id))
+        if what in ("landed", "lost"):
+            raise NoAnswer("timed out")
 
 
 class World:

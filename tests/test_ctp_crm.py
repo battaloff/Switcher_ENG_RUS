@@ -1,5 +1,6 @@
 """«Внести в CRM»: the CRM's form over HTTP (switcher/ctp_crm.py), against a made-up CRM in memory."""
 
+import http.cookiejar
 import io
 import urllib.error
 import urllib.parse
@@ -10,7 +11,8 @@ import pytest
 from switcher import secrets
 from switcher.config import CtpCrm
 from switcher.ctp import Product
-from switcher.ctp_crm import Crm, CrmFailed, NoAnswer, form_names
+from switcher.ctp_crm import Crm, CrmFailed, EditForm, NoAnswer, form_names
+from switcher.ctp_reader import CrmRow
 
 ERROR_PAGE = ('<div class="alert alert-error"><button class="close">&times;</button>'
               '<strong>Ошибка!</strong> Долг предприятия больше лимита. Услуга не добавлена.</div>')
@@ -172,3 +174,87 @@ def test_no_network_before_anything_is_sent():
         crm(fake).login()
     with pytest.raises(CrmFailed, match="Не задан адрес CRM"):
         Crm(CtpCrm()).products()
+
+
+# --- the page «Изменить услугу» ----------------------------------------------------------------------------------
+
+ROW = CrmRow(42, "05.12.2026", 'O\'ZBEK & "CO"', PLATE.name, "12", "a (id_00001_01).pdf", "П", company_id=7)
+EDIT = "index.php?page=edit_service&id=7&service_id=42&back=index.php%3Fpage%3Dservice"
+SAVE = "index.php?page=service&action=update_service&id=42&back=index.php%3Fpage%3Dservice"
+# made up, with everything that is easy to read wrong: another form before it, a field in a comment, quotes in the
+# names, a list without a chosen line, two radio buttons, a text box with entities
+EDIT_HTML = f"""<form action="index.php?page=info"><input name="search" value="x"></form>
+<form action="{SAVE.replace('&', '&amp;')}" method="POST"><table>
+<tr><td><input type="text" name="company_name" value="O&#039;ZBEK &amp; &quot;CO&quot;" data-source="[&quot;A&quot;]"></td></tr>
+<!--tr><td><input type="checkbox" name="change_summ" checked /></td></tr-->
+<tr><td><select name="product_name"><option value="">--</option><option value="3@1@2">other</option>
+<option value="12@51750@46000" selected>745 x 605</option></select></td></tr>
+<tr><td><input type="radio" name="payment_type"  value="1" /><input type="radio" name="payment_type" value="2" checked/></td></tr>
+<tr><td><input name="discount" value="10"><input type="checkbox" name="off"><input name="product_capacity" value="12"></td></tr>
+<tr><td><textarea name="reason" rows="4">a&#039;s (id_00001_01).pdf
+ +
+b (id_00001_02).pdf</textarea><select name="kind"><option value="k1">one</option></select></td></tr>
+<tr><td><input name="date" value="2026.12.05"><input type="submit" name="ok" value="Ок"></td></tr></table></form>"""
+
+
+def test_the_edit_form_is_read_as_a_browser_reads_it():
+    form = EditForm(EDIT_HTML)
+    assert form.action == SAVE
+    assert form.fields == {"company_name": 'O\'ZBEK & "CO"', "product_name": "12@51750@46000", "payment_type": "2",
+                           "discount": "10", "product_capacity": "12", "kind": "k1", "date": "2026.12.05",
+                           "reason": "a's (id_00001_01).pdf\n +\nb (id_00001_02).pdf"}
+    assert EditForm("<form action='index.php?page=info'><input name='a'></form>").fields == {}
+
+
+@pytest.mark.parametrize("answer", ["index.php?page=service&result=edit_success", "index.php?page=info&result=add_success",
+                                    "index.php?page=info&result=edit_success#s42"])
+def test_a_row_is_changed_as_its_page_does_it(answer):
+    fake = FakeCrm(**{EDIT: Reply(200, EDIT_HTML), SAVE: Reply(302, location=answer)})
+    crm(fake).change_service(ROW, 8, "a (id_00001_01).pdf\n +\nc (id_00001_02).pdf")
+    path, fields = fake.sent[-1]
+    assert path == SAVE and fields == {**EditForm(EDIT_HTML).fields, "product_capacity": "8",
+                                       "reason": "a (id_00001_01).pdf\r\n +\r\nc (id_00001_02).pdf"}
+
+
+@pytest.mark.parametrize("page, says", [
+    (EDIT_HTML.replace('name="product_capacity" value="12"', 'name="product_capacity" value="9"'), "уже другое количество .9 шт"),
+    (EDIT_HTML.replace('name="date"', 'name="day"'), "нет: date"),
+    (EDIT_HTML.replace("checked/>", "/>"), "нет: payment_type"),
+    (EDIT_HTML.replace("id=42", "id=43"), "CRM не открыла строку №42"),
+    ('<div class="alert alert-block"><strong>Внимание!</strong> Такой услуги не существует!</div>', "Такой услуги не существует"),
+    ("<html>home</html>", "нет права менять услуги"),
+])
+def test_a_page_that_is_not_what_it_was_changes_nothing(page, says):
+    fake = FakeCrm(**{EDIT: Reply(200, page)})
+    with pytest.raises(CrmFailed, match=says):
+        crm(fake).change_service(ROW, 8, "a.pdf")
+    assert not [p for p, _ in fake.sent if "update_service" in p]
+
+
+def test_the_crm_refuses_a_change_or_does_not_answer():
+    fake = FakeCrm(**{EDIT: Reply(200, EDIT_HTML), SAVE: Reply(200, ERROR_PAGE.replace("Услуга не добавлена", "Услуга не изменена"))})
+    with pytest.raises(CrmFailed, match="CRM не изменила строку №42: Долг предприятия больше лимита. Услуга не изменена"):
+        crm(fake).change_service(ROW, 8, "a.pdf")
+    fake = FakeCrm(**{EDIT: Reply(200, EDIT_HTML), SAVE: Reply(302, location="index.php?page=info&result=add_error")})
+    with pytest.raises(CrmFailed, match="CRM не изменила строку №42"):
+        crm(fake).change_service(ROW, 8, "a.pdf")
+    fake = FakeCrm(**{EDIT: Reply(200, EDIT_HTML), SAVE: [TimeoutError("timed out"), Reply(302, location="x&result=edit_success")]})
+    with pytest.raises(NoAnswer):
+        crm(fake).change_service(ROW, 8, "a.pdf")
+    assert [p for p, _ in fake.sent].count(SAVE) == 1                               # never sent again
+    fake = FakeCrm(**{EDIT: Reply(200, EDIT_HTML), SAVE: [Reply(200, LOGIN_PAGE), Reply(302, location="x&result=edit_success")]})
+    crm(fake).change_service(ROW, 8, "a.pdf")                                       # the session had ended
+    assert [p for p, _ in fake.sent] == ["index.php", EDIT, SAVE, "index.php", SAVE]
+
+
+def test_the_next_morning_logs_in_afresh():
+    # with the evening's session still alive the CRM shows its first page instead of taking the login: every F9
+    # of the day was refused as «CRM не пускает: ответ 200»
+    fake = FakeCrm()
+    c = crm(fake)
+    c.jar.set_cookie(http.cookiejar.Cookie(0, "PHPSESSID", "old", None, False, "crm.local", True, False, "/", True, False,
+                                           None, False, None, None, {}))
+    answered, fake.open = fake.open, lambda request, timeout=None: (
+        Reply(200, "<html>home</html>") if list(c.jar) else answered(request, timeout))
+    c.login()
+    assert c.logged_in and list(c.jar) == []

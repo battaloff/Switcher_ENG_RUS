@@ -152,7 +152,7 @@ class CrmKeys:
         if result.remembered:
             self.ui.call(self._save_settings)
         if settings.copy_names:
-            text = ctp_number.clipboard_text(result.plan.order)
+            text = ctp_number.clipboard_text(result.order)
             self.ui.call(lambda: self._copy(text))
         if result.left:
             self.show_window(result.summary(), error=True, actions=[("Перенести в ГОТОВ",
