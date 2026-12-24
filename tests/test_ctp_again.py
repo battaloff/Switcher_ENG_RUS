@@ -13,13 +13,14 @@ do what the shop's CRM does (read in its code, and tried against it with a made-
 
 import datetime
 import sqlite3
+import sys
 
 import pytest
 from test_ctp import DAY, DAY_PATH, ROOT, disk_with, settings
 from test_ctp_enter import World
 from test_ctp_reader import CRLF, FakeCrm, reader_for
 
-from switcher import ctp_again, ctp_enter, ctp_run
+from switcher import ctp, ctp_again, ctp_enter, ctp_run
 from switcher.ctp import ID_TAG, Refusal
 from switcher.ctp_enter import FIX, SURE, Changed, Journal, NotMoved, Same
 
@@ -908,6 +909,22 @@ def test_how_far_back_the_other_folders_are_looked_for(late, found):
     entry = w.journal.recent()[0]                            # where this PC entered it, the journal knows
     w.journal.update(entry, folder_done=f"{ROOT}\\2026\\НОЯБРЬ\\{day.day}.{day.month}.26\\{folder(4)}")
     assert not w.changed().buttons
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the share's paths are Windows ones")
+def test_on_a_real_disk_a_folder_is_not_another_one_to_itself(tmp_path):
+    day = tmp_path / "2026" / "ДЕКАБРЬ" / "5.12.26"
+    mine, copy = day / "ГОТОВ" / "НА МАШИНАХ" / folder(8), day / folder(12)
+    for path, files in ((mine, IN[:2]), (copy, IN)):
+        (path / "PDF").mkdir(parents=True)
+        for name in files:
+            (path / "PDF" / name).write_bytes(b"")
+    disk = ctp.LocalDisk()
+    order = ctp.read_order(str(mine).upper(), [str(tmp_path)], disk, today=DAY)
+    days = {DAY, DAY + datetime.timedelta(40), DAY - datetime.timedelta(20)}         # a year and a month not there
+    assert ctp_again.folders_with_the_number(order, days, disk) == {f"5.12.26\\{folder(12)}": [n.casefold() for n in IN]}
+    copy.rename(copy.with_name(folder(12, number=False)))
+    assert ctp_again.folders_with_the_number(order, days, disk) == {}
 
 
 def test_burning_is_not_added_while_it_is_not_known_whose_the_plates_are():
