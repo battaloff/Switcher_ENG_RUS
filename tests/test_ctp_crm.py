@@ -216,6 +216,15 @@ def test_a_row_is_changed_as_its_page_does_it(answer):
                                        "reason": "a (id_00001_01).pdf\r\n +\r\nc (id_00001_02).pdf"}
 
 
+def test_the_product_of_a_row_is_changed():
+    fake = FakeCrm(**{EDIT: Reply(200, EDIT_HTML), SAVE: Reply(302, location="x&result=edit_success")})
+    crm(fake).change_service(ROW, 12, "a.pdf", Product("3", "1030 x 790 - 0.30-/10.08.2026"))
+    assert fake.sent[-1] == (SAVE, {**EditForm(EDIT_HTML).fields, "product_name": "3@1@2", "reason": "a.pdf"})
+    with pytest.raises(CrmFailed, match="На странице строки №42 в CRM нет продукции «1050 x 795»"):
+        crm(fake).change_service(ROW, 12, "a.pdf", Product("33", "1050 x 795"))
+    assert [p for p, _ in fake.sent].count(SAVE) == 1
+
+
 @pytest.mark.parametrize("page, says", [
     (EDIT_HTML.replace('name="product_capacity" value="12"', 'name="product_capacity" value="9"'), "уже другое количество .9 шт"),
     (EDIT_HTML.replace('name="date"', 'name="day"'), "нет: date"),

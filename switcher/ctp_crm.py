@@ -17,9 +17,9 @@ The addresses and fields are those of the CRM's own pages:
   ``alert-error`` block.  The redirect is not followed.  Switcher also sends ``over_limit_ok=1`` (the
   owner: a debt over the company's limit must not stop F9): a CRM that knows it enters the row anyway
   and says so with ``over_limit=1`` in the redirect; an older add_service.php refuses as before;
-- another quantity or other file names in a row that is there — its page «Изменить услугу»
+- another quantity, product or file names in a row that is there — its page «Изменить услугу»
   (``page=edit_service&id=<company>&service_id=<row>``, form action ``action=update_service&id=<row>``):
-  every field goes back as the page has it but for those two, so the company, Н/П, the discount and the date
+  every field goes back as the page has it but for those, so the company, Н/П, the discount and the date
   stay and the CRM counts the sum and the balance again.  Success: ``result=edit_success`` (older ones:
   ``add_success``).  Operators may change rows; only a director may delete one.
 
@@ -101,6 +101,7 @@ class EditForm(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.action = ""
         self.fields: dict[str, str] = {}
+        self.options: dict[str, list[str]] = {}      # everything a list offers
         self._inside = False
         self._select = self._textarea = ""
         self.feed(page)
@@ -125,6 +126,7 @@ class EditForm(html.parser.HTMLParser):
         elif tag == "select":
             self._select = name
         elif tag == "option" and self._select:
+            self.options.setdefault(self._select, []).append(a.get("value", ""))
             if "selected" in a or self._select not in self.fields:       # the first one, unless one is selected
                 self.fields[self._select] = a.get("value", "")
         elif tag == "textarea" and name:
@@ -286,9 +288,10 @@ class Crm:
                 self.login()
         raise CrmFailed("CRM не входит: после входа снова страница входа.")
 
-    def change_service(self, row, quantity: int, reason: str) -> None:
-        """Another quantity and other file names in the CRM's ``row`` (CrmRow), as the operator does it on the
-        row's page.  CrmFailed: the CRM refused, or its page is not what it was (nothing changed)."""
+    def change_service(self, row, quantity: int, reason: str, product: Product | None = None) -> None:
+        """Another quantity, other file names and (if given) another product in the CRM's ``row`` (CrmRow), as
+        the operator does it on the row's page.  CrmFailed: the CRM refused, or its page is not what it was
+        (nothing changed)."""
         page = self._page(EDIT_PAGE.format(company=row.company_id, row=row.id))
         form = EditForm(page)
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(form.action).query)
@@ -303,7 +306,14 @@ class Crm:
         if _number(form.fields["product_capacity"]) != _number(row.quantity):
             raise CrmFailed(f"В CRM у строки №{row.id} уже другое количество ({form.fields['product_capacity']} шт). "
                             "Нажмите F9 ещё раз.")
-        r = self._post(form.action, {**form.fields, "product_capacity": str(quantity), "reason": _crlf(reason)})
+        fields = {**form.fields, "product_capacity": str(quantity), "reason": _crlf(reason)}
+        if product:
+            offered = [v for v in form.options.get("product_name", []) if v.split("@")[0] == product.id]
+            if not offered:
+                raise CrmFailed(f"На странице строки №{row.id} в CRM нет продукции «{product.name}». Исправьте строку "
+                                "в CRM руками.")
+            fields["product_name"] = offered[0]
+        r = self._post(form.action, fields)
         if r.status not in (301, 302, 303) or not EDITED.search(r.location):
             raise CrmFailed(f"CRM не изменила строку №{row.id}: "
                             + (_page_error(r.text) or f"ответ {r.status} без текста ошибки."))

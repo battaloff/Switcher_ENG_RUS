@@ -133,8 +133,9 @@ def plan(order: Order, settings: CtpCrm, products: list[Product] | None = None, 
                 payment_from=KEPT if payment else "")
 
 
-def consult(p: Plan, reader: CrmReader, today: datetime.date) -> None:
-    """What the CRM's database adds to the plan: rows it already has, whose the client is, Н/П.
+def consult(p: Plan, reader: CrmReader, today: datetime.date, check: ctp_again.Check | None = None) -> None:
+    """What the CRM's database adds to the plan: rows it already has, whose the client is, Н/П.  ``check``: what
+    comparing a folder with a number has found — its rows may have other names than its files.
 
     Refusal: everything is entered already, the settings name a company the CRM doesn't have, or the
     database can't be read (F9 never enters without the «уже внесено» check)."""
@@ -143,15 +144,28 @@ def consult(p: Plan, reader: CrmReader, today: datetime.date) -> None:
         # a folder without a number was never entered (only numbered folders are); with one, a PDF
         # name of the folder in a «Причина» means it was — numbers repeat, so not the number alone
         names = [pdf.new_name for pdf in order.pdfs]
-        for row in reader.entered(names, p.order_id, today):
+        own = check.own if check else []
+        for row in own + reader.entered(names, p.order_id, today):
             for mine in p.rows:
                 if mine.entered is None and (mine.what == "обжиг") == row.burn:
                     mine.entered = row
                     break
         done = [r for r in p.rows if r.entered]
+        there = "\n".join(f"  {r.what}: {r.entered.short()}" for r in done)
         if done and len(done) == len(p.rows):
-            raise Refusal("Уже в CRM — второй раз не вношу:\n" + "\n".join(f"  {r.what}: {r.entered.short()}"
-                                                                            for r in done))
+            raise Refusal(f"Уже в CRM — второй раз не вношу:\n{there}\n{ctp_again.a_copy(order)}")
+        if check and {r.entered.id for r in done} - {r.id for r in own}:
+            # from before this folder's day (the comparison doesn't look so far back): the plates of a repeat order
+            # were taken for entered, and only its burning went into the CRM
+            rest = ", ".join(f"{r.what} {r.quantity} шт" for r in p.rows if not r.entered)
+            raise Refusal(f"С этим номером и этими файлами в CRM уже есть строка, внесённая раньше:\n{there}\nНичего не "
+                          f"внесено. {ctp_again.a_copy(order)}\nЕсли заказ тот же, внесите остальное ({rest}) в CRM "
+                          "руками.")
+    if check and check.own and check.base.company:       # the rest of an order goes where its first row went
+        old = check.base
+        p.company, p.company_from = old.company, f"как в строке CRM №{old.id}"
+        if old.payment:
+            p.payment, p.payment_from = old.payment, f"как в строке CRM №{old.id}"
     if p.company:
         if not reader.company_exists(p.company):
             raise Refusal(f"В настройках Switcher заказчик «{order.client}» → «{p.company}», а в CRM такого "
@@ -251,6 +265,7 @@ def preview(path: str, settings: CtpCrm, disk: ctp.Disk, today: datetime.date | 
             raise Refusal("Папка в «ГОТОВ» — внесена раньше. Чтобы сверить её с CRM, заполните «Чтение CRM» в "
                           "настройках Switcher.")
         return ctp_again.check(order, reader, settings, today, disk)
+    check = None
     if order.order_id and reader is not None:
         try:
             check = ctp_again.check(order, reader, settings, today, disk)
@@ -262,7 +277,7 @@ def preview(path: str, settings: CtpCrm, disk: ctp.Disk, today: datetime.date | 
     p = plan(order, settings, products, next_id)
     if reader is not None:
         try:
-            consult(p, reader, today)
+            consult(p, reader, today, check)
         except ReadFailed as failed:
             p.waits.append(f"чтение CRM не удалось: {failed}")
     return p

@@ -24,14 +24,15 @@ class FakeCrm:
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.executescript("""
             CREATE TABLE company (id INTEGER PRIMARY KEY, name TEXT);
-            CREATE TABLE product (id INTEGER PRIMARY KEY, product_name TEXT);
+            CREATE TABLE product (id INTEGER PRIMARY KEY, product_name TEXT, product_type TEXT DEFAULT '1',
+                status INT DEFAULT 1);
             CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
             CREATE TABLE service (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INT, company INT, product_type TEXT,
                 product_name TEXT, product_capacity TEXT, discount TEXT, reason TEXT, payment_type INT,
                 product_summ TEXT, date TEXT, active INT);
         """)
-        self.db.executemany("INSERT INTO product VALUES (?, ?)", [(1, "1030 x 790 - 0.30-/10.08.2026"),
-                                                                  (2, "обжиг офсет. форм А1")])
+        self.db.executemany("INSERT INTO product (id, product_name) VALUES (?, ?)",
+                            [(1, "1030 x 790 - 0.30-/10.08.2026"), (2, "обжиг офсет. форм А1")])
         self.db.executemany("INSERT INTO users VALUES (?, ?)", [(1, "Operator One")])
         self.queries = []
         self.fail = None
@@ -103,6 +104,14 @@ def test_whose_order_suggests_and_finds_companies():
     assert ctp_reader.find(companies, "acme") == ["ACME LLC", "Acme Nova ARXIV"]
     assert ctp_reader.find(companies, "llc") == ["ACME LLC"]
     assert ctp_reader.find(companies, " ") == companies
+
+
+def test_the_products_the_form_offers_now():
+    crm = FakeCrm()
+    crm.db.executemany("INSERT INTO product VALUES (?, ?, ?, ?)", [
+        (3, "745 x 605 - 0.30-/10.08.2026", "1", 0), (4, "Film", "2", 1), (5, "O&#039;ZBEK  745 x 605", "1", 1)])
+    assert [(p.id, p.name) for p in reader_for(crm).products()] == [
+        ("1", "1030 x 790 - 0.30-/10.08.2026"), ("2", "обжиг офсет. форм А1"), ("5", "O'ZBEK 745 x 605")]
 
 
 def test_the_type_of_a_crm_login():

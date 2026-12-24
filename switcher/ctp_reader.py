@@ -374,6 +374,12 @@ class Reader:
             rows += self.query(ROW_SQL + f" WHERE s.id IN ({', '.join(['%s'] * len(more))})", more)
         return sorted(map(_row, rows), key=lambda row: row.id)
 
+    def products(self) -> list[ctp.Product]:
+        """The plates and burnings the CRM's form offers now (without their prices)."""
+        rows = self.query("SELECT p.id, p.product_name FROM product p WHERE p.product_type = %s AND p.status = 1",
+                          (PLATES,))
+        return [ctp.Product(str(r[0]), " ".join(text(r[1]).split())) for r in rows]
+
     def row(self, row_id: int) -> CrmRow | None:
         rows = self.query(ROW_SQL + " WHERE s.id = %s", (row_id,))
         return _row(rows[0]) if rows else None

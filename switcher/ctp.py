@@ -558,6 +558,11 @@ def burn_class(fmt: Format, head: str, table: dict[str, str]) -> str:
     return _letters(value)
 
 
+def burn_class_of(product: str) -> str:
+    """The class a burning product is for: «обжиг офсет. форм А1» → «А1»."""
+    return (_letters(product).split() or [""])[-1]
+
+
 def burn_product(cls: str, products: list[Product]) -> Product:
     found = [p for p in products if BURN_PRODUCT.search(p.name) and _letters(p.name).endswith(" " + cls)]
     if len(found) != 1:
