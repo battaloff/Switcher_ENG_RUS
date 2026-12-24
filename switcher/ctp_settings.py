@@ -75,7 +75,8 @@ class CrmPage:
         from .gui import _autohide_scrollbar
 
         self.page = window._page("Внести в CRM", "F9 на папке заказа в Проводнике: номер, как у F7, строка в CRM "
-                                                 "и перенос в «ГОТОВ». Shift+F9 — только показать, что будет, "
+                                                 "и перенос в «ГОТОВ». На папке из «ГОТОВ» или «НА МАШИНАХ» "
+                                                 "F9 сверяет её с CRM. Shift+F9 — только показать, что будет, "
                                                  "ничего не меняя.", scroll=False)
         fonts = window.fonts
         self.var_view = tk.StringVar(value=VIEWS[0])
@@ -176,7 +177,8 @@ class CrmPage:
                                font=fonts["small"]).pack(side="right")
         self.var_past = tk.BooleanVar(value=c.past_days)
         window._switch_row(card, self.var_past, "Вносить папки прошлых дней",
-                           "Дата строки в CRM всё равно будет сегодняшняя")
+                           "Дата строки в CRM всё равно будет сегодняшняя. Нужно и для того, чтобы внести заново "
+                           "изменившуюся папку прошлого дня из «ГОТОВ»")
         self.var_move = tk.BooleanVar(value=c.move_to_done)
         window._switch_row(card, self.var_move, "Переносить в «ГОТОВ» после внесения",
                            "В «НА МАШИНАХ» папку переносит оператор, как сейчас")

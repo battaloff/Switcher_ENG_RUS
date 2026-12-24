@@ -233,6 +233,7 @@ def selftest(report: str | None = None) -> int:
 
         from . import (  # noqa: F401  (imported on demand)
             ctp,
+            ctp_again,
             ctp_crm,
             ctp_dialogs,
             ctp_enter,

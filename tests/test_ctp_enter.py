@@ -377,7 +377,7 @@ def test_a_client_entered_on_two_companies_is_asked_with_both_first():
 
 def test_a_folder_entered_by_hand_is_refused_before_anything():
     w = World(folder="ACME   (id_00042)     8 pl", pdfs=["1030-790_8_acme panch_box (id_00042_01).pdf"])
-    w.db.add("ACME LLC", "1030-790_8_acme panch_box (id_00042_01).pdf", date="2026.12.05")
+    w.db.add("ACME LLC", "1030-790_8_acme panch_box (id_00042_01).pdf", date="2026.12.05", quantity=8)
     with pytest.raises(Refusal, match="Уже в CRM"):
         w.press("ACME   (id_00042)     8 pl")
     assert w.form.posts == [] and w.journal.recent() == []

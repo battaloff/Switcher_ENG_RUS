@@ -302,6 +302,8 @@ class DonePage:
             row = ctk.CTkFrame(card, fg_color="transparent")
             row.pack(fill="x", padx=12, pady=(0, 8))
             self.w._button(row, "Подробнее", lambda e=entry: self.details(e), width=110, height=28).pack(side="left")
+            if entry.deleted:           # entered again since (that entry has the buttons), or cancelled
+                continue
             if entry.folder_done:
                 self.w._button(row, "Вернуть в корень дня", lambda e=entry: self.back(e), width=170,
                                height=28).pack(side="left", padx=(8, 0))

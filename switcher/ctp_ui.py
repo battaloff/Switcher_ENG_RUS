@@ -8,6 +8,7 @@ only showing the answer goes to the Tk thread (``Ui.call``).
 from __future__ import annotations
 
 import datetime
+import functools
 import logging
 import os
 import sys
@@ -18,7 +19,7 @@ from collections.abc import Callable
 import customtkinter as ctk
 
 from . import ctp_enter, ctp_number, ctp_run
-from .ctp import LocalDisk, Refusal, long_path
+from .ctp import LocalDisk, Refusal, locate, long_path
 from .ctp_crm import Crm
 from .ctp_reader import Reader
 
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 TITLE = "Внести в CRM"
 TIP_SECONDS = 4.5
 ASK_MINUTES = 15            # «Чей это заказ?» left open longer: the press gives up (nothing changed yet)
+WINDOW_LINES = 32           # a longer text of an answer window gets a scroll bar
 
 
 class CrmKeys:
@@ -63,11 +65,19 @@ class CrmKeys:
     # -- a press (its own thread) -----------------------------------------------------------------
 
     def press(self, action: str, hwnd: int) -> None:
+        self._one_at_a_time(lambda: self._press(action, hwnd))
+
+    def again(self, path: str, p, answer: str) -> None:
+        """The button of a «changed» window (the Tk thread): F9 on the same folder with the answer."""
+        self.in_background(lambda: self._one_at_a_time(
+            lambda: self._enter(path, self.app.config.ctp_crm, p, answer)))
+
+    def _one_at_a_time(self, work: Callable[[], None]) -> None:
         if not self._busy.acquire(blocking=False):
             self.show_tip("Вношу…  подождите")
             return
         try:
-            self._press(action, hwnd)
+            work()
         except Exception as exc:
             log.exception("«Внести в CRM» failed")
             self.show_window(f"Не получилось: {exc}", error=True)
@@ -95,10 +105,10 @@ class CrmKeys:
             return
         self._enter(path, settings, p)
 
-    def _enter(self, path: str, settings, p) -> None:
+    def _enter(self, path: str, settings, p, answer: str = "") -> None:
         """F9: the whole press (ctp_enter.enter); its answer — the tip, or a window to close."""
-        log.info("CRM enter: %s", path)
-        self.show_tip("Вношу…")
+        log.info("CRM enter: %s%s", path, f" (answer: {answer})" if answer else "")
+        self.show_tip("Сверяю с CRM…" if _in_done(path, settings) else "Вношу…")
         try:
             if self.reader is None:
                 raise Refusal("Не заполнено «Чтение CRM» в настройках Switcher: без проверки «уже внесено» F9 "
@@ -109,7 +119,7 @@ class CrmKeys:
                 self._checked = today
             result = ctp_enter.enter(path, settings, p.disk(), p.files(), self.reader, self.crm, self.journal(),
                                      today=today, ask=self.ask, counter=p.counter(settings), renamed=p.renamed,
-                                     changed=p.changed, make_dir=p.make_dir)
+                                     changed=p.changed, make_dir=p.make_dir, answer=answer)
         except ctp_enter.Fuse as fuse:
             log.warning("CRM enter: the fuse switched F9 off: %s", fuse)
             self.app.backend.explorer_keys = ctp_run.explorer_keys(settings)    # F9 is an ordinary key again
@@ -121,6 +131,18 @@ class CrmKeys:
             log.info("CRM enter: entered before, not moved: %s", entry.folder)
             self.show_window(str(not_moved), error=True, actions=[("Перенести в ГОТОВ",
                                                                    lambda: self.finish(entry, p))])
+            return
+        except ctp_enter.Same as same:
+            log.info("CRM enter: nothing to do: %s", same)
+            self.show_tip(str(same))
+            return
+        except ctp_enter.Changed as changed:
+            log.info("CRM enter: entered before: %s", str(changed).replace("\n", " / "))
+            entry = changed.entry           # (the name «changed» is gone once the block ends)
+            actions = [(label, functools.partial(self.again, path, p, answer)) for label, answer in changed.buttons]
+            if entry:
+                actions.append(("Перенести в ГОТОВ", lambda: self.finish(entry, p)))
+            self.show_window(str(changed), title=f"{TITLE} — сверка с CRM", actions=actions)
             return
         except Refusal as refusal:
             log.info("CRM enter: refused: %s", refusal)
@@ -220,14 +242,21 @@ class CrmKeys:
         win.attributes("-topmost", True)
         lines = text.split("\n")
         width = min(110, max(48, max(len(line) for line in lines) + 2))
-        height = min(30, max(4, len(lines) + 1))
-        box = tk.Text(win, wrap="word", width=width, height=height, borderwidth=0, padx=12, pady=10,
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(side="bottom", fill="x", padx=12, pady=10)      # first: a text too long never hides the buttons
+        box = tk.Text(win, wrap="word", width=width, height=max(4, len(lines) + 1), borderwidth=0, padx=12, pady=10,
                       font=("Segoe UI", 10) if sys.platform == "win32" else None)
         box.insert("1.0", text)
         box.configure(state="disabled", foreground=(DANGER if error else TEXT)[dark], background=CARD_BG[dark])
-        box.pack(fill="both", expand=True, padx=8, pady=(8, 0))
-        row = ctk.CTkFrame(win, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=10)
+        box.pack(side="left", fill="both", expand=True, padx=8, pady=(8, 0))
+        win.update_idletasks()                   # now it is known how the long lines wrap
+        shown = box.count("1.0", "end", "displaylines")
+        shown = (shown[0] if isinstance(shown, tuple) else shown) or len(lines)
+        box.configure(height=min(WINDOW_LINES, max(4, shown + 1)))
+        if shown > WINDOW_LINES:
+            bar = ctk.CTkScrollbar(win, command=box.yview)
+            bar.pack(side="right", fill="y", padx=(0, 4), pady=(8, 0), before=box)
+            box.configure(yscrollcommand=bar.set)
 
         def copy():
             win.clipboard_clear()
@@ -244,7 +273,7 @@ class CrmKeys:
                 close()
                 action()
 
-            ctk.CTkButton(row, text=label, width=150, command=run).pack(side="left")
+            ctk.CTkButton(row, text=label, width=150, command=run).pack(side="left", padx=(0, 8))
         win.bind("<Escape>", close)
         win.bind("<Return>", close)
         win.after(50, lambda: (win.lift(), win.focus_force()))
@@ -269,6 +298,14 @@ class CrmKeys:
             except tk.TclError:
                 pass
         self._tip_after = self.ui.root.after(int(TIP_SECONDS * 1000), lambda: tip.destroy() if tip.winfo_exists() else None)
+
+
+def _in_done(path: str, settings) -> bool:
+    """The folder is in ГОТОВ / НА МАШИНАХ: F9 compares it with the CRM first."""
+    try:
+        return locate(path, settings.roots).done
+    except Refusal:                 # the press itself says why
+        return False
 
 
 class _ThisPc:

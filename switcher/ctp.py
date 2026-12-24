@@ -223,6 +223,7 @@ class Location:
     day: datetime.date
     path: str                     # the order folder
     name: str                     # its name
+    done: bool = False            # in the day's ГОТОВ or НА МАШИНАХ: entered before, F9 compares it with the CRM
 
 
 @dataclass
@@ -279,7 +280,8 @@ def main_folder(root: str) -> str:
 
 
 def locate(path: str, roots: Iterable[str]) -> Location:
-    """Where the selected folder is; Refusal unless it is an order folder in the root of a day."""
+    """Where the selected folder is; Refusal unless it is an order folder in the root of a day, or in the
+    day's ГОТОВ / ГОТОВ\\НА МАШИНАХ (``done``)."""
     path = path.rstrip("\\")
     roots = [main_folder(_norm_root(r)) for r in roots if r and r.strip()]
     if not roots:
@@ -305,13 +307,14 @@ def locate(path: str, roots: Iterable[str]) -> Location:
             if len(rest) == 2:
                 raise Refusal("Папка в «НЕ ГОТОВ» — не вносится.")
             raise Refusal("Выделите саму папку заказа.")
-        if DONE.match(rest[0]):
-            if len(rest) == 2 and not GROUP.match(rest[1]) or len(rest) == 3 and ON_PRESS.match(rest[1]):
-                raise Refusal("Папка уже в «ГОТОВ» — внесена раньше.")
-            raise Refusal("Выделите саму папку заказа.")
-        if GROUP.match(rest[0]) or len(rest) > 1:
+        done = bool(GROUP.match(rest[0]))
+        if done:
+            rest = rest[1:]
+            if rest and ON_PRESS.match(rest[0]):
+                rest = rest[1:]
+        if len(rest) != 1 or GROUP.match(rest[0]):
             raise Refusal("Выделите саму папку заказа (это подпапка заказа или папка с заказами).")
-        return Location(root, day_path, day, path, rest[0])
+        return Location(root, day_path, day, path, rest[0], done)
     raise Refusal("Работаю только внутри основной папки CtP (она задана в настройках Switcher).")
 
 
@@ -320,14 +323,15 @@ def read_order(path: str, roots: Iterable[str], disk: Disk, today: datetime.date
     """Everything F9 needs to know about the order folder ``path``; raises Refusal.
 
     ``copies``: "count" — a «— копия» file is one more set (as F8 counts it), "refuse" — not entered.
-    ``past_days``: enter folders of other days too (the CRM dates the row today)."""
+    ``past_days``: enter folders of other days too (the CRM dates the row today).  A folder in ГОТОВ is read
+    whatever its day: comparing it with the CRM changes nothing (ctp_enter checks the day before entering)."""
     loc = locate(path, roots)
     name = loc.name
     signed = SIGNATURE.search(name.rstrip())
     if not signed:
         raise Refusal("В имени папки нет подписи «N pl»: сначала посчитайте пластины (F8).")
     today = today or datetime.date.today()
-    if loc.day != today and not past_days:
+    if loc.day != today and not past_days and not loc.done:
         raise Refusal(f"Папка не сегодняшнего дня ({loc.day:%d.%m.%Y}). CRM поставит строке сегодняшнюю дату, "
                       "поэтому такие папки вносятся руками (или включите это в настройках).")
     if CANCELLED.search(name):
@@ -394,7 +398,8 @@ def _read_pdf(name: str, copies: str) -> Pdf:
     if name.startswith("-"):
         raise Refusal(f"Имя PDF начинается с «-» (похоже на дубль): «{name}».")
     if CANCELLED.search(name):
-        raise Refusal(f"В имени PDF «отмена»: «{name}».")
+        raise Refusal(f"В имени PDF «отмена»: «{name}». Уберите этот файл из папки заказа, пересчитайте пластины "
+                      "(F8) и нажмите ещё раз.")
     if PART.search(name):
         raise Refusal(f"Файл разбит на части (_Part1 / _Часть1): «{name}». Такие папки вносят руками.")
     copy = bool(COPY.search(name))

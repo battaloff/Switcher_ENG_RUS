@@ -158,6 +158,20 @@ def test_already_entered_is_found_by_a_pdf_name_not_by_the_number():
     assert reader_for(crm).entered(["745-605_4_acme_three (id_00042_03).pdf"], "00042", DAY) == []
 
 
+def test_every_row_of_a_number_the_deleted_ones_too():
+    crm = FakeCrm()
+    crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.01")            # before the folder's day − 3
+    crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.02", active=0)
+    crm.add("BETA ONE", file("beta", order="00042"), date="2026.12.05", quantity=6)
+    crm.add("ACME LLC", "ACME (id_00042) 4 pl", date="2026.12.07")                  # the folder's name, by hand
+    crm.add("ACME LLC", file("acme", order="00043"), date="2026.12.05")
+    crm.add("ACME LLC", file("acme", order="00042"), date="2026.12.05", kind="3")   # not plates
+    rows = reader_for(crm).order_rows("00042", DAY)
+    assert [(r.id, r.company, r.deleted) for r in rows] == [(2, "ACME LLC", True), (3, "BETA ONE", False),
+                                                            (4, "ACME LLC", False)]
+    assert not any(r.deleted for r in reader_for(crm).entered([file("beta", order="00042")], "00042", DAY))
+
+
 def test_the_payment_is_as_in_the_last_plate_row():
     crm = FakeCrm()
     crm.add("O'ZBEK PRINT", file("x"), pay=2)

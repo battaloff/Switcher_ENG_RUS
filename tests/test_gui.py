@@ -1231,6 +1231,48 @@ def test_entered_folders_are_listed_and_moved(window, monkeypatch, tmp_path):
     ROOT.update()
 
 
+def test_an_entry_deleted_in_the_crm_offers_no_moves(window):
+    import customtkinter as ctk
+
+    from switcher.ctp_enter import Journal
+
+    journal = Journal.of(window.app.profile)
+    row = {"what": "пластины", "product": "1030 x 790 - 0.30", "quantity": 12, "crm_row": 7, "summ": "", "done": True}
+    common = {"order_id": "00042", "folder_before": "a", "folder": "a", "folder_done": "b", "number_given": True,
+              "pdfs_before": [], "pdfs": ["a (id_00042_01).pdf"], "company": "ACME LLC",
+              "company_from": "таблица настроек", "payment": "П", "discount": "0", "login": "op"}
+    journal.add(rows=[{**row, "deleted": True}], **common)
+    journal.add(rows=[{**row, "crm_row": 8, "quantity": 8, "was": 12}], **common)
+    window.show("crm")
+    window.crm_page.switch("Внесено")
+    ROOT.update()
+
+    def texts(widget):
+        found = [widget.cget("text")] if isinstance(widget, (ctk.CTkButton, ctk.CTkLabel)) else []
+        return found + [t for child in widget.winfo_children() for t in texts(child)]
+
+    shown = texts(window.crm_page.done.list)
+    assert any("внесено заново: ACME LLC" in t and "8 шт (было 12)" in t for t in shown)
+    assert any(t.endswith("— в CRM удалена") for t in shown)
+    assert shown.count("Подробнее") == 2 and shown.count("Вернуть в корень дня") == 1
+
+
+def test_a_long_answer_of_f9_is_shown_whole(window):
+    # the last lines were cut off: long lines wrap, and the window was as high as without that
+    from switcher.ctp_ui import CrmKeys
+
+    keys = CrmKeys(window.app, window.ui)
+    text = "\n".join(["Удалите в CRM строку: " + "имя файла с длинным названием " * 7] * 6 + ["последняя строка"])
+    before = set(ROOT.winfo_children())
+    keys._window(text, "Внести в CRM", False, [("Внести заново", lambda: None), ("Это другой заказ", lambda: None)])
+    for _ in range(5):
+        ROOT.update()
+    win = next(w for w in ROOT.winfo_children() if w not in before)
+    box = next(w for w in win.winfo_children() if w.winfo_class() == "Text")
+    assert box.dlineinfo("end-1c") is not None
+    win.destroy()
+
+
 def test_whose_order_asks_for_the_company_and_payment(window):
     from test_ctp import DAY, DAY_PATH, disk_with, settings
     from test_ctp import ROOT as CTP_ROOT

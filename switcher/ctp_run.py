@@ -12,7 +12,7 @@ import datetime
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import ctp
+from . import ctp, ctp_again
 from .config import CtpCrm
 from .ctp import Order, Product, Refusal
 from .ctp_reader import CrmRow, ReadFailed
@@ -181,8 +181,10 @@ def key_off_note(settings: CtpCrm) -> str:
             "в настройках Switcher (страница «Внести в CRM») и сохраните.")
 
 
-def describe(p: Plan) -> str:
+def describe(p: Plan | ctp_again.Check) -> str:
     """What Shift+F9 shows: what F9 would do with the folder."""
+    if isinstance(p, ctp_again.Check):
+        return p.text()
     o = p.order
     lines = [f"Папка: «{o.name}»"]
     if p.new_number:
@@ -235,14 +237,28 @@ def describe(p: Plan) -> str:
 
 def preview(path: str, settings: CtpCrm, disk: ctp.Disk, today: datetime.date | None = None,
             products: list[Product] | None = None, next_id: str | None = None,
-            reader: CrmReader | None = None) -> Plan:
-    """Shift+F9: read the folder and make the plan; changes nothing.  Raises Refusal.
+            reader: CrmReader | None = None) -> Plan | ctp_again.Check:
+    """Shift+F9: read the folder and make the plan; changes nothing.  Raises Refusal.  A folder in ГОТОВ is
+    compared with the CRM instead, and so is one that has changed since it was entered.
 
     ``reader``: the CRM's database (None: not set up — the plan says what is left to find out).  If it
     can't be read, Shift+F9 still shows the folder and says why."""
     today = today or datetime.date.today()
     order = ctp.read_order(path, settings.roots, disk, today=today, copies=settings.copies,
                            past_days=settings.past_days)
+    if order.location.done:
+        if reader is None:
+            raise Refusal("Папка в «ГОТОВ» — внесена раньше. Чтобы сверить её с CRM, заполните «Чтение CRM» в "
+                          "настройках Switcher.")
+        return ctp_again.check(order, reader, settings, today)
+    if order.order_id and reader is not None:
+        try:
+            check = ctp_again.check(order, reader, settings, today)
+        except ReadFailed:
+            pass                       # the plan says it below
+        else:
+            if check.in_the_way:
+                return check
     p = plan(order, settings, products, next_id)
     if reader is not None:
         try:

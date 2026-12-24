@@ -146,6 +146,18 @@ Enter, never typed (typing drops its suggestions down)), `savebar_ui.py` (a non-
 window; button work runs on its own thread). Its hotkeys are swallowed in
 `WindowsBackend._hook_filter` only while its dialog is in front. Settings: `Config.save_bar`.
 
+**«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer (`ctp_ui.CrmKeys`, on a thread of its own):
+`ctp.read_order` (the folder's rules, pure), `ctp_number` (F7's counter and renaming), `ctp_reader` (the CRM's
+MySQL, SELECT only; `active = 1` is a row that counts), `ctp_run` (the plan, Shift+F9's text), `ctp_crm` (the
+CRM's form over HTTP: it can only add a row), `ctp_enter.enter` (one press, the journal in the profile, the
+fuse), `ctp_again` (a folder entered before against the CRM). It is money: two living rows for one order charge
+the company twice, so nothing is entered beside a living row of the same order, the CRM is asked rather than the
+journal, and any doubt is a window with a button. Order numbers repeat — never decide by the number alone. After
+changing any of it, try random chains of what operators do (change the folder, delete rows, lose answers, two
+PCs) against the invariant «no row is added beside a living one of the order»: that found four holes the
+hand-written tests had not. The CRM, the share and the owner's data are never reachable from a cloud session,
+and no real names, addresses or paths go into this public repository.
+
 **CorelDRAW docker.** The user's docker «POLITEXT» was made by «Corel Docker Studio» (a .NET tool;
 not on GitHub, not found on their PC) and lives in `C:\Program Files\Corel\CorelDRAW Graphics
 Suite\26\Programs64\Addons\Politext`: `Politext.html` (the panel, an IE web view talking to

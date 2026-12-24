@@ -30,6 +30,10 @@ from . import ctp
 from .ctp import Refusal
 
 ENTERED_DAYS = 60            # «уже в CRM»: a plate row of the last 60 days with a PDF of the folder
+# The rows of a folder in ГОТОВ, by its number: from this many days before the folder's day (work for
+# Monday is entered on Friday).  Not more: numbers repeat, and a repeat order made by copying an old
+# folder has the old order's number and names
+ORDER_DAYS_BEFORE = 3
 # Whose a client is: the company that has at least HISTORY_SHARE of the client's plate rows of half a
 # year.  November 2026 (4839 plate rows, each decided by the history before its day): the company of
 # 4472 (92.4 %), 11 of them not the one the operator chose (0.25 %: mostly a client entered under
@@ -173,6 +177,7 @@ class CrmRow:
     user: str = ""
     summ: str = ""
     discount: str = ""
+    deleted: bool = False      # ``active`` is not 1: the CRM doesn't count it (as in every query here)
 
     @property
     def burn(self) -> bool:
@@ -254,7 +259,7 @@ def _like(value: str) -> str:
 
 
 ROW_SQL = ("SELECT s.id, s.date, c.name, p.product_name, s.product_capacity, s.reason, s.payment_type, u.name,"
-           " s.product_summ, s.discount"
+           " s.product_summ, s.discount, s.active = 1"
            " FROM service s LEFT JOIN company c ON c.id = s.company"
            " LEFT JOIN product p ON p.id = s.product_name LEFT JOIN users u ON u.id = s.user_id")
 
@@ -262,7 +267,7 @@ ROW_SQL = ("SELECT s.id, s.date, c.name, p.product_name, s.product_capacity, s.r
 def _row(r) -> CrmRow:
     pay = int(r[6]) if str(r[6]).strip().isdigit() else 0
     return CrmRow(int(r[0]), crm_date(text(r[1])), text(r[2]), text(r[3]), text(r[4]), text(r[5]),
-                  PAYMENT.get(pay, ""), text(r[7]), text(r[8]), text(r[9]))
+                  PAYMENT.get(pay, ""), text(r[7]), text(r[8]), text(r[9]), not r[10])
 
 
 class ReadFailed(Refusal):
@@ -352,6 +357,19 @@ class Reader:
             if any(n in reason for n in wanted):
                 found.append(row)
         return found
+
+    def order_rows(self, order_id: str, day: datetime.date, ids: Iterable[int] = ()) -> list[CrmRow]:
+        """Every plate (and burning) row with this number since the folder's ``day``, the deleted ones too:
+        what a folder entered before is compared with (ctp_again decides which of them are its own).  Also a
+        row entered by hand with the folder's name, «(id_00042)», instead of the PDFs'.  And the rows ``ids``
+        (those the journal knows), whatever became of their text."""
+        rows = self.query(ROW_SQL + " WHERE s.product_type = %s AND s.date >= %s"
+                          " AND s.reason LIKE %s ESCAPE '!' ORDER BY s.id",
+                          (PLATES, since(day, ORDER_DAYS_BEFORE), _like(f"id_{order_id}")))
+        more = tuple(set(ids) - {int(r[0]) for r in rows})
+        if more:
+            rows += self.query(ROW_SQL + f" WHERE s.id IN ({', '.join(['%s'] * len(more))})", more)
+        return sorted(map(_row, rows), key=lambda row: row.id)
 
     def history(self, today: datetime.date) -> History:
         """Whose each client is, from the plate rows of HISTORY_DAYS (kept CACHE_SECONDS)."""

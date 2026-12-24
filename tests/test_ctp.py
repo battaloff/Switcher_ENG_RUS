@@ -193,8 +193,8 @@ def test_a_year_month_or_day_folder_in_the_settings_works_as_the_main_folder(set
     assert order.plates == 4 and order.location.root == ROOT and order.location.day_path == DAY_PATH
     with pytest.raises(Refusal, match="папка года, месяца или дня"):
         ctp.read_order(DAY_PATH, [set_in_settings], disk, today=DAY)
-    with pytest.raises(Refusal, match="уже в «ГОТОВ»"):
-        ctp.read_order(f"{DAY_PATH}\\ГОТОВ\\ACME     4 pl", [set_in_settings], disk, today=DAY)
+    loc = ctp.locate(f"{DAY_PATH}\\ГОТОВ\\ACME     4 pl", [set_in_settings])
+    assert loc.done and loc.day_path == DAY_PATH
 
 
 def test_main_folder_is_above_the_year_only_when_the_names_say_so():
@@ -213,15 +213,25 @@ def test_case_and_slashes_of_the_main_folder_do_not_matter():
     assert order.plates == 4
 
 
-@pytest.mark.parametrize("group, why", [
-    (["готов"], "уже в «ГОТОВ»"), (["ГОТОВ", "НА МАШИНАХ"], "уже в «ГОТОВ»"), (["Готов", "на машинах"], "уже в «ГОТОВ»"),
-    (["НЕ ГОТОВ"], "НЕ ГОТОВ"), (["не готов"], "НЕ ГОТОВ"),
-])
-def test_done_and_not_done(group, why):
-    disk = disk_with("ACME     4 pl", ["745-605_4_acme_x.pdf"], group=group)
-    path = "\\".join([DAY_PATH, *group, "ACME     4 pl"])
-    with pytest.raises(Refusal, match=why):
-        ctp.read_order(path, [ROOT], disk, today=DAY)
+@pytest.mark.parametrize("group", [["готов"], ["ГОТОВ", "НА МАШИНАХ"], ["Готов", "на машинах"], ["НА МАШИНАХ"]])
+def test_a_folder_in_done_is_read_whatever_its_day(group):
+    # F9 there compares the folder with the CRM (ctp_again)
+    name = "ACME   (id_00042)     4 pl"
+    disk = disk_with(name, ["745-605_4_acme_x (id_00042_01).pdf"], group=group)
+    path = "\\".join([DAY_PATH, *group, name])
+    for today in (DAY, DAY + datetime.timedelta(3)):
+        loc = ctp.read_order(path, [ROOT], disk, today=today).location
+        assert (loc.done, loc.day_path, loc.day, loc.name) == (True, DAY_PATH, DAY, name)
+    with pytest.raises(Refusal, match="саму папку заказа"):
+        ctp.read_order(path + "\\PDF", [ROOT], disk, today=DAY)
+    assert not read("ACME     4 pl", ["745-605_4_acme_x.pdf"]).location.done
+
+
+@pytest.mark.parametrize("group", ["НЕ ГОТОВ", "не готов"])
+def test_not_done(group):
+    disk = disk_with("ACME     4 pl", ["745-605_4_acme_x.pdf"], group=[group])
+    with pytest.raises(Refusal, match="НЕ ГОТОВ"):
+        ctp.read_order(f"{DAY_PATH}\\{group}\\ACME     4 pl", [ROOT], disk, today=DAY)
 
 
 def test_the_group_folders_themselves():
