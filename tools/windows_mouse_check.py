@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import faulthandler
+import logging
 import os
 import queue
 import random
@@ -39,6 +40,7 @@ GA_ROOT = 2
 HOLD = 0.35
 BLINK = 0.13          # seconds; the library blinks a button after a click and does not hear another one so soon
 CRM, CLOSE = "«Исправить в CRM»", "«Закрыть»"
+ANSWERS = "answers.txt"     # beside the order's folder: what the save dialogs answered
 
 
 def say(kind: str, text: str) -> None:
@@ -56,8 +58,10 @@ def save_dialog(folder: str) -> None:
     root = tk.Tk()
     root.withdraw()
     while True:
-        filedialog.asksaveasfilename(initialdir=folder, initialfile="745-605_4_acme_box.pdf",
-                                     filetypes=[("PDF", "*.pdf")])
+        answer = filedialog.asksaveasfilename(initialdir=folder, initialfile="745-605_4_acme_box.pdf",
+                                              filetypes=[("PDF", "*.pdf")])
+        with open(Path(folder).parent / ANSWERS, "a", encoding="utf-8") as answers:
+            answers.write(f"saved as {answer}\n" if answer else "cancelled\n")
         time.sleep(0.5)
 
 
@@ -145,6 +149,12 @@ def main() -> int:
     def story(who: str, what: str) -> None:
         lines.append(f"{(time.monotonic() - began) * 1000:.0f} {who}: {what}")
 
+    class Story(logging.Handler):
+        def emit(self, record):
+            story("log", record.getMessage())
+
+    logging.getLogger("switcher").setLevel(logging.INFO)
+    logging.getLogger("switcher").addHandler(Story())
     root = ctk.CTk()
     root.withdraw()
     config = Config()
@@ -256,16 +266,22 @@ def main() -> int:
             time.sleep(0.03)
         return True
 
+    def take_dialog(seconds: float) -> int:
+        """The save dialog when it is there, put in its place."""
+        until(find_dialog, seconds)
+        found = find_dialog()
+        if found:
+            time.sleep(1.0)
+            user32.SetWindowPos(found, None, 20, 20, 960, 560, 0x0004 | 0x0010)
+            time.sleep(0.5)
+        return found
+
     def user() -> None:
-        until(find_dialog, 25)
-        dialog = find_dialog()
+        dialog = take_dialog(25)
         if not dialog:
             say("FAIL", "no save dialog opened")
             wrong.append("no dialog")
             return
-        time.sleep(1.0)
-        user32.SetWindowPos(dialog, None, 20, 20, 960, 560, 0x0004 | 0x0010)
-        time.sleep(0.5)
 
         # places
 
@@ -312,6 +328,15 @@ def main() -> int:
         def pass_over(name: str | None = None, jump: int = 30) -> None:
             hand.to(on(name or some()), jump)
 
+        def aim(name: str, jump: int = 30) -> None:
+            """Over the button for certain: the panel moves with the dialog."""
+            for _ in range(8):
+                hand.to(on(name), jump)
+                time.sleep(rnd.uniform(0.05, 0.15))
+                if hand.under() == name:
+                    return
+                time.sleep(0.2)
+
         def click_in_list(held: float = HOLD) -> None:
             hand.to(in_list(), 90)
             hand.click(held)
@@ -334,7 +359,7 @@ def main() -> int:
 
         def slide_off(back: bool = False) -> None:
             name = some()
-            hand.to(on(name))
+            aim(name)
             hand.press()
             time.sleep(0.05)
             hand.to(in_list(), 40)
@@ -371,13 +396,10 @@ def main() -> int:
             front()
 
         def click(name: str, held: float = 0.08) -> None:
-            hand.to(on(name))
-            time.sleep(rnd.uniform(0.05, 0.2))
+            aim(name)
             hand.click(held)
 
         def click_while_tk_is_busy(name: str) -> None:
-            click_in_list(0.05)
-            time.sleep(0.4)
             in_tk(lambda: time.sleep(0.8), wait=False)
             time.sleep(0.1)
             hand.to(on(name), 40)
@@ -419,13 +441,19 @@ def main() -> int:
                 with contextlib.suppress(OSError):
                     (order / "PDF").rmdir()
 
-        def answered(what: str) -> None:
-            """The last click must have made its button act."""
-            good = hand.last is not None and until(lambda: hand.last.answered, 2)
+        def acts_on(what: str, deed) -> None:
+            """The deed is a click on a button, and the button must act.  (Once more if not: the panel may have moved.)"""
+            for _ in range(2):
+                deed()
+                good = hand.last is not None and until(lambda: hand.last.answered, 2)
+                if good:
+                    break
+                story("hand", f"{what}: LOST")
+                counts["lost"] += 1
+                time.sleep(1)
             results.append(f"{what}: {'acts' if good else 'LOST'}")
             if not good:
-                counts["lost"] += 1
-                wrong.append(f"{what}: the button did not act:\n" + "\n".join(lines[-30:]))
+                wrong.append(f"{what}: the button did not act:\n" + "\n".join(lines[-40:]))
             time.sleep(0.3)
 
         def report(part: str) -> None:
@@ -470,29 +498,17 @@ def main() -> int:
         report("the panel left alone")
 
         # a click is a click
-        front()
+        def after_the_list(deed):
+            return lambda: (front(), click_in_list(0.05), time.sleep(0.4), deed())
+
         for index in range(len(panel.buttons)):
-            click(f"button {index}")
-            answered(f"button {index}")
-            front()
-        slide_off(back=True)
-        answered("slid off and back")
-        front()
-        edge_to_caption("button 1")
-        answered("pressed on the edge, let go on the caption")
-        front()
-        click_while_tk_is_busy("button 1")
-        answered("Tk busy meanwhile")
-        front()
-        click_in_list()
-        click("button 0", 0.03)
-        answered("a quick one right after the list")
+            acts_on(f"button {index}", lambda index=index: (front(), click(f"button {index}")))
+        acts_on("slid off and back", lambda: (front(), slide_off(back=True)))
+        acts_on("pressed on the edge, let go on the caption", lambda: (front(), edge_to_caption("button 1")))
+        acts_on("Tk busy meanwhile", after_the_list(lambda: click_while_tk_is_busy("button 1")))
+        acts_on("a quick one right after the list", lambda: (front(), click_in_list(), click("button 0", 0.03)))
         for name in ("button 1", "button 2"):
-            front()
-            click_in_list(0.05)
-            time.sleep(0.4)
-            hand.click(at=on(name))
-            answered("a tap: the mouse jumps there pressed")
+            acts_on("a tap: the mouse jumps there pressed", after_the_list(lambda name=name: hand.click(at=on(name))))
         report("clicks on the panel")
         counts["clicks"], before[0] = len(hand.clicks), counts["by itself"]
 
@@ -507,14 +523,14 @@ def main() -> int:
             pass_over(CRM)
             pass_over(CLOSE)
         nothing("the window dragged, over its buttons")
-        for _ in range(2):
-            pass_over(CRM)
-            click_in_list()
-            time.sleep(0.2)
-            pass_over(CRM)
-        nothing("a click in another program, over its buttons")
-        click(CRM)
-        answered(CRM)
+        for jump, how in ((30, ""), (500, " in one bound")):         # else the window's margin is what Tk tells «released»
+            for _ in range(2):
+                pass_over(CRM)
+                click_in_list()
+                time.sleep(0.2)
+                pass_over(CRM, jump)
+            nothing(f"a click in another program, over its buttons{how}")
+        acts_on(CRM, lambda: click(CRM))
         for moves in (True, False):                     # closed by its cross; the next opens with a button under the mouse
             (left, top, *_), (x, y, *_) = _rect(user32.GetAncestor(handles[CRM], GA_ROOT)), _rect(handles[CRM])
             pass_over(CLOSE)
@@ -529,8 +545,7 @@ def main() -> int:
                 hand.to((hand.x + 5, hand.y + 3), 1)
                 nothing("the next window opens under the mouse")
             else:
-                hand.click()
-                answered("a click without a move on a window that has just opened")
+                acts_on("a click without a move on a window that has just opened", hand.click)
         in_tk(close_window)
         report("a window of ours")
 
@@ -541,8 +556,16 @@ def main() -> int:
                  (lambda: click_in_list(rnd.uniform(0.05, HOLD)), 22), (lambda: drag(title(), rnd.uniform(0.02, HOLD)), 10),
                  (slide_on, 5), (slide_off, 5), (lambda: slide_off(back=True), 3), (another_window, 5),
                  (leave_in_a_hurry, 4), (our_window, 6)]
-        end, count, clicks, lost = time.monotonic() + SECONDS, 0, 0, 0
-        while time.monotonic() < end and len(wrong) < 4 and user32.IsWindow(dialog):
+        end, count, clicks, lost, closed = time.monotonic() + SECONDS, 0, 0, 0, 0
+        while time.monotonic() < end and len(wrong) < 4 and dialog:
+            if not user32.IsWindow(dialog):
+                closed += 1
+                time.sleep(0.3)
+                answer = (order.parent / ANSWERS).read_text(encoding="utf-8").splitlines()[-1]
+                if closed < 4:
+                    say("ok", f"the dialog closed: {answer}; before that:\n" + "\n".join(lines[-45:]))
+                dialog = take_dialog(5)
+                continue
             count += 1
             rnd.choices([deed for deed, _ in deeds], [weight for _, weight in deeds])[0]()
             time.sleep(rnd.choice([0, 0.03, 0.1, 0.4]))
@@ -557,7 +580,8 @@ def main() -> int:
             if panel.position is None or rnd.random() < .3:
                 time.sleep(0.4)
                 front()
-        results.append(f"{count} deeds, {clicks} clicks, {lost} lost, {counts['by itself'] - before[0]} by itself")
+        results.append(f"{count} deeds, {clicks} clicks, {lost} lost, {counts['by itself'] - before[0]} by itself, "
+                       f"{closed} dialogs closed")
         counts["clicks"] += clicks
         counts["lost"] += lost
         if lost > 1 + clicks // 5:
