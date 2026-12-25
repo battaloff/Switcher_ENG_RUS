@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gui = ["customtkinter>=5.2", "pystray>=0.19", "pillow>=10"]
+gui = ["customtkinter>=6,<7", "pystray>=0.19", "pillow>=10"]
 tray = ["switcher-ru-en[gui]"]
 dev = ["pytest>=8"]
 

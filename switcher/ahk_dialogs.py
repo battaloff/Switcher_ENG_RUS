@@ -6,9 +6,8 @@ import time
 import tkinter as tk
 from typing import Callable
 
-import customtkinter as ctk
-
 from .ahk_hotkeys import ACTIONS
+from .ctk import ctk
 from .gui import ACCENT, CARD_BORDER, MUTED, NEUTRAL, NEUTRAL_HOVER, SELECTED, TEXT, _set_icon
 from .hotkeys import MODIFIER_KEYSYMS, build_spec, format_hotkey, key_name
 from .hotkeys import problem as hotkey_problem

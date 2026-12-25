@@ -13,9 +13,8 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import messagebox
 
-import customtkinter as ctk
-
 from . import ctp_reader
+from .ctk import ctk
 from .ctp import Refusal, long_path
 from .ctp_enter import (
     Choice,

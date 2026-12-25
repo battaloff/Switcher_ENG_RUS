@@ -5,9 +5,8 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 
-import customtkinter as ctk
-
 from .ahk_dialogs import KeyCatcher
+from .ctk import ctk
 from .gui import (
     ACCENT,
     CARD_BORDER,

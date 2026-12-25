@@ -13,8 +13,7 @@ import threading
 import time
 import tkinter as tk
 
-import customtkinter as ctk
-
+from .ctk import ctk, forget_press
 from .savebar import (
     NEW_FOLDER,
     Button,
@@ -243,6 +242,7 @@ class SaveBarPanel:
         self._arm_hotkeys(dialog)
         if self.dialog != dialog:
             log.info("save bar: on the save dialog %#x, %s, at %d,%d", dialog, self.where, x, y)
+            self._forget_presses()
         self.dialog = dialog
         if self.position != (x, y) or not self.system.visible(self.hwnd):
             self.window.geometry(f"{self.size[0]}x{self.size[1]}+{x}+{y}")
@@ -257,6 +257,12 @@ class SaveBarPanel:
         if self.hwnd and self.position is not None:
             self.system.hide(self.hwnd)
             self.position = None
+            self._forget_presses()
+
+    def _forget_presses(self) -> None:
+        """The panel went from under a pressed mouse: the release came to another window."""
+        for widget in self.window.winfo_children():
+            forget_press(widget)
 
     def _arm_hotkeys(self, dialog: int) -> None:
         backend = self.app.backend

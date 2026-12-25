@@ -1,43 +1,64 @@
-"""A button of Switcher answers a click on it, never the mouse passing over it (Windows, a real mouse).
+"""Switcher's buttons act on a click on them and at no other time (Windows: a real mouse, a real save dialog).
 
 The user (25.12.2026): «Почему иногда программа создаёт сама папку pdf? даже если нечего не нажимаешь а просто
-проводишь мышкой».  CustomTkinter 6 runs a button's command on <ButtonRelease-1>, wherever the mouse was pressed,
-and Tk for Windows makes that event up: it compares the mouse button now with what it saw last, and a quarter of a
-second after the mouse has left its window it looks once more (tkWinPointer.c, MouseTimerProc).  A press in
-another program at that moment is remembered, its release is never seen, and the next time the mouse comes over a
-button of ours Tk says «released» to it.
+проводишь мышкой» — switcher/ctk.py tells why.  A hand does here, to the «Сохранить как» panel and to a window like
+F9's, all that made a button act by itself, then clicks them, then does everything at random.  Which button was under
+the mouse when it was really pressed and let go is asked of Windows, not of Tk.
 
-The panel's window and the mouse are real here; the save dialog it stands on is made up, and its folder is a
-temporary one.
+    python tools/windows_mouse_check.py [seed] [--library]     --library: CustomTkinter's own buttons, which must fail
+
+Tk looks where the mouse is 250 ms after it came over a window of ours, and again every 250 ms while it is there
+(tkWinPointer.c, MouseTimerProc).  To be missed by Tk, a click must be going on at that moment: so the hand passes
+over a button quickly, presses elsewhere at once and holds for HOLD seconds.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import faulthandler
 import os
 import queue
+import random
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("SWITCHER_HOME", tempfile.mkdtemp(prefix="switcher-mouse-"))
 ON_CI = os.environ.get("GITHUB_ACTIONS") == "true"
+LIBRARY = "--library" in sys.argv
+SECONDS = float(os.environ.get("MOUSE_SECONDS", "30"))          # of doing things at random
 MOVE, DOWN, UP, ABSOLUTE = 0x0001, 0x0002, 0x0004, 0x8000
-OTHER = (150, 360, 500, 250)                  # another program's window: left, top, width, height
-EMPTY = (850, 560)                            # a place on the desktop with no window of ours
+GA_ROOT = 2
+HOLD = 0.35
+BLINK = 0.13          # seconds; the library blinks a button after a click and does not hear another one so soon
+CRM, CLOSE = "«Исправить в CRM»", "«Закрыть»"
 
 
 def say(kind: str, text: str) -> None:
     print(f"{kind}: {text}", flush=True)
     if ON_CI:
-        escaped = text.replace("%", "%25").replace("\n", "%0A")
+        escaped = text.replace("%", "%25").replace("\n", "%0A")[:12000]
         print(f"::{'error' if kind == 'FAIL' else 'notice'} title=Mouse::{escaped}", flush=True)
+
+
+def save_dialog(folder: str) -> None:
+    """Another program with a save dialog open, again and again."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    while True:
+        filedialog.asksaveasfilename(initialdir=folder, initialfile="745-605_4_acme_box.pdf",
+                                     filetypes=[("PDF", "*.pdf")])
+        time.sleep(0.5)
 
 
 def another_program() -> None:
@@ -45,112 +66,133 @@ def another_program() -> None:
 
     root = tk.Tk()
     root.title("Another program")
-    left, top, width, height = OTHER
-    root.geometry(f"{width}x{height}+{left}+{top}")
-    root.attributes("-topmost", True)
+    root.geometry("260x110+740+600")
     root.mainloop()
 
 
-class Mouse:
-    """The user's hand: real mouse input, as the driver sends it."""
+class Hand:
+    """The user's hand, and what of ours was under the mouse when it was pressed and let go."""
 
-    def __init__(self):
+    def __init__(self, story):
         self.user32 = ctypes.WinDLL("user32")
-        self.user32.mouse_event.argtypes = (ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-                                            ctypes.c_size_t)
+        self.user32.mouse_event.argtypes = (ctypes.c_uint32,) * 4 + (ctypes.c_size_t,)
+        self.user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+        self.user32.WindowFromPoint.restype = wintypes.HWND
         self.width, self.height = self.user32.GetSystemMetrics(0), self.user32.GetSystemMetrics(1)
-        self.x, self.y = EMPTY
+        self.x, self.y, self.story = self.width - 30, self.height - 60, story
+        self.names: dict[int, str] = {}                 # a window's handle → the button of ours it is a part of
+        self.clicks: list[SimpleNamespace] = []         # pressed and let go on the same button
+        self.last: SimpleNamespace | None = None        # … the last thing the hand did, if it was a click
+        self.pressed_on, self.let_go = None, 0.0
 
-    def to(self, point, seconds: float = 0.12) -> None:
-        steps = max(1, round(seconds / 0.01))
+    def under(self) -> str | None:
+        return self.names.get(self.user32.WindowFromPoint(wintypes.POINT(self.x, self.y)) or 0)
+
+    def to(self, point, jump: int = 30) -> None:
         x0, y0 = self.x, self.y
+        steps = max(1, round(max(abs(point[0] - x0), abs(point[1] - y0)) / jump))
         for step in range(1, steps + 1):
-            self.x = x0 + (point[0] - x0) * step // steps
-            self.y = y0 + (point[1] - y0) * step // steps
+            self.x, self.y = x0 + (point[0] - x0) * step // steps, y0 + (point[1] - y0) * step // steps
             self.user32.mouse_event(MOVE | ABSOLUTE, self.x * 65536 // self.width + 1, self.y * 65536 // self.height + 1,
                                     0, 0)
-            time.sleep(seconds / steps)
+            time.sleep(0.008)
 
     def press(self) -> None:
+        self.pressed_on, self.last = self.under(), None
+        self.story("hand", f"PRESS at {self.x},{self.y} on {self.pressed_on}")
         self.user32.mouse_event(DOWN, 0, 0, 0, 0)
 
     def release(self) -> None:
+        on, now = self.under(), time.monotonic()
+        self.story("hand", f"RELEASE at {self.x},{self.y} on {on}")
+        if on is not None and on == self.pressed_on:
+            self.last = SimpleNamespace(on=on, at=now, answered=False, may_be_lost=now - self.let_go < BLINK)
+            self.clicks.append(self.last)
+        self.let_go = now
         self.user32.mouse_event(UP, 0, 0, 0, 0)
 
-    def click(self, held: float = 0.09) -> None:
+    def click(self, held: float = 0.08) -> None:
         self.press()
         time.sleep(held)
         self.release()
 
 
 def main() -> int:
-    import customtkinter as ctk
-
+    from switcher import ctk as ours
     from switcher.config import Config
-    from switcher.platform.win_savebar import WindowsSaveDialogs
-    from switcher.savebar import Geometry
+    from switcher.platform.win_savebar import Parts, WindowsSaveDialogs, _rect, user32
     from switcher.savebar_ui import SaveBarPanel
 
-    order = Path(tempfile.mkdtemp(prefix="order-")) / "ACME 4 pl"
-    order.mkdir()
+    if LIBRARY:
+        for name, method in vars(ours.library).items():
+            setattr(ours.Button, name, method)
+    ctk = ours.ctk
+    order = Path(os.path.realpath(tempfile.mkdtemp(prefix="order-"))) / "ACME 4 pl"
+    for name in ("one", "two", "three"):
+        (order / name).mkdir(parents=True)
+    seed = next((int(a) for a in sys.argv[1:] if a.isdigit()), 0) or random.randrange(1, 10**6)
+    rnd, began = random.Random(seed), time.monotonic()
+    lines: list[str] = []
 
-    class MadeUpDialog(WindowsSaveDialogs):
-        """No dialog: only where it would be.  The panel's own window is Windows' (prepare, show, hide)."""
-
-        def __init__(self):
-            super().__init__()
-            self.front, self.copied = 1, []
-
-        def foreground(self):
-            return self.front
-
-        def is_save_dialog(self, hwnd):
-            return True
-
-        def alive(self, hwnd):
-            return True
-
-        def dialog_rect(self, hwnd):
-            return 80, 60, 1000, 700
-
-        def geometry(self, hwnd, measure=True):
-            return Geometry((80, 60, 1000, 700), (80, 100, 1000, 134), 100, 1.0)
-
-        def folder(self, hwnd):
-            return str(order), order.name
-
-        def go_into(self, hwnd, folder, timeout=4.0):
-            return True
-
-        def caret_to_start(self, hwnd):
-            pass
-
-        def copy(self, text):
-            self.copied.append(text)
-
-        def focus(self, hwnd):
-            pass
+    def story(who: str, what: str) -> None:
+        lines.append(f"{(time.monotonic() - began) * 1000:.0f} {who}: {what}")
 
     root = ctk.CTk()
     root.withdraw()
     config = Config()
     config.save_bar.enabled = config.save_bar.make_pdf_folder = True
-    backend = SimpleNamespace(notify=lambda *a: None, save_bar_press=None, save_bar_keys={}, save_bar_dialog=0)
-    dialog = MadeUpDialog()
-    panel = SaveBarPanel(root, SimpleNamespace(config=config, backend=backend, stop_event=threading.Event()), dialog)
+    backend = SimpleNamespace(notify=lambda *a: story("notify", str(a)[:90]), save_bar_press=None, save_bar_keys={},
+                              save_bar_dialog=0)
+    system = WindowsSaveDialogs()
+    panel = SaveBarPanel(root, SimpleNamespace(config=config, backend=backend, stop_event=threading.Event()), system)
+    hand, jobs, done = Hand(story), queue.Queue(), threading.Event()
+    handles: dict[str, int] = {}                        # a button's name → its handle
+    wrong: list[str] = []
+    counts = {"clicks": 0, "by itself": 0, "lost": 0}
+
+    # -- Tk's side: what the buttons do, what Tk says ------------------------------------------------------------
+
+    def know(button, name: str) -> None:
+        handles[name] = button._canvas.winfo_id()
+        hand.names.update({part.winfo_id(): name for part in (button._canvas, button._text_label)})
+
+    def acts(name: str) -> None:
+        click = next((c for c in hand.clicks if not c.answered and c.on == name and time.monotonic() - c.at < 3), None)
+        story("BUTTON", f"{name} acts{'' if click else ' BY ITSELF'} (the mouse at {hand.x},{hand.y})")
+        if click:
+            click.answered = True
+        else:
+            counts["by itself"] += 1
+            wrong.append(f"{name} acted by itself:\n" + "\n".join(lines[-40:]))
+
+    started, hid, showed = panel._start, system.hide, system.show
+
+    def watched_start(index: int, dialog: int) -> None:
+        acts(f"button {index}")
+        started(index, dialog)
+
+    def watched_hide(hwnd):
+        if hwnd == panel.hwnd and panel.position is not None:
+            story("panel", f"hides (front {system.foreground():#x})")
+        hid(hwnd)
+
+    def watched_show(hwnd, x, y):
+        if hwnd == panel.hwnd:
+            story("panel", f"shows at {x},{y} {panel.where}")
+        showed(hwnd, x, y)
+
+    panel._start, system.hide, system.show = watched_start, watched_hide, watched_show
     panel.start()
-
-    story, begun, jobs, failed, done = [], time.monotonic(), queue.Queue(), [], threading.Event()
-    clicks: list[str] = []
-
-    def seen(event):
-        names = {4: "press", 5: "release", 7: "enter", 8: "leave"}
-        story.append(f"{(time.monotonic() - begun) * 1000:.0f} {names.get(int(event.type), event.type)}")
-
     for sequence in ("<ButtonPress-1>", "<ButtonRelease-1>"):
-        root.bind_all(sequence, seen, add="+")
+        root.bind_all(sequence, lambda e: story("Tk", f"{'press' if int(e.type) == 4 else 'release'} "
+                                                      f"{str(e.widget)[-28:]} at {e.x_root},{e.y_root}"), add="+")
+    built = [None]
 
     def poll():
+        if panel._built != built[0]:
+            built[0] = panel._built
+            for index, button in enumerate(panel.window.winfo_children()):
+                know(button, f"button {index}")
         while not jobs.empty():
             job, answered = jobs.get()
             job()
@@ -160,163 +202,388 @@ def main() -> int:
         else:
             root.after(20, poll)
 
-    def in_tk(job):
+    def in_tk(job, wait: bool = True) -> None:
         answered = threading.Event()
         jobs.put((job, answered))
-        answered.wait(10)
+        if wait:
+            answered.wait(10)
 
-    def result(name: str, expected: bool) -> None:
-        """Did the panel's button act (it copies the folder's name and makes "PDF")?"""
-        time.sleep(0.4)
-        pdf = order / "PDF"
-        acted = pdf.exists() or bool(dialog.copied) or bool(clicks)
-        times = len(dialog.copied) + len(clicks)
-        text = (f"{name}: {'acted' if acted else 'nothing'}"
-                f"{' (PDF made)' if pdf.exists() else ''}{f', {times} times' if times > 1 else ''}; Tk saw: {story or '—'}")
-        right = acted == expected and times <= 1
-        say("ok" if right else "FAIL", text)
-        if not right:
-            failed.append(name)
-        if pdf.exists():
-            pdf.rmdir()
-        dialog.copied.clear()
-        clicks.clear()
-        story.clear()
+    window: dict = {}
+
+    def open_window(left: int, top: int) -> None:
+        """A window like F9's."""
+        close_window()
+        made = window["top"] = ctk.CTkToplevel(root)
+        made.title("Внести в CRM")
+        made.geometry(f"320x150+{left}+{top}")
+        made.attributes("-topmost", True)
+        for name in (CRM, CLOSE):
+            button = ctk.CTkButton(made, text=name, command=lambda name=name: acts(name))
+            button.pack(pady=14)
+            know(button, name)
+        made.lift()
+        made.focus_force()
+
+    def close_window() -> None:
+        with contextlib.suppress(Exception):
+            window.pop("top").destroy()
+
+    # -- the user ------------------------------------------------------------------------------------------------
+
+    user32.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user32.FindWindowExW.restype = user32.FindWindowW.restype = user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+
+    def find_dialog() -> int:
+        found = user32.FindWindowExW(None, None, "#32770", None)
+        while found and not (user32.IsWindowVisible(found) and system.is_save_dialog(found)):
+            found = user32.FindWindowExW(None, found, "#32770", None)
+        return int(found or 0)
+
+    def until(true, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while not true():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.03)
+        return True
 
     def user() -> None:
-        mouse = Mouse()
-        mouse.to(EMPTY, 0.05)
-        deadline = time.monotonic() + 15
-        while panel.position is None and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if panel.position is None:
-            say("FAIL", "the panel did not appear")
-            failed.append("panel")
+        until(find_dialog, 25)
+        dialog = find_dialog()
+        if not dialog:
+            say("FAIL", "no save dialog opened")
+            wrong.append("no dialog")
             return
-        x, y = panel.position
-        button = (x + 40, y + panel.size[1] // 2)
-        end = (x + panel.size[0] - 20, button[1])
-        list_of_files = (OTHER[0] + 200, OTHER[1] + 150)
-        say("ok", f"the panel is at {panel.position}, {panel.size}; the button at {button}; screen {mouse.width}x{mouse.height}")
-        time.sleep(1.0)                      # the other program's window is up
-        story.clear()
+        time.sleep(1.0)
+        user32.SetWindowPos(dialog, None, 20, 20, 960, 560, 0x0004 | 0x0010)
+        time.sleep(0.5)
 
-        def over_the_panel():
-            mouse.to(button)
-            time.sleep(0.1)
-            mouse.to(end, 0.3)
+        # places
+
+        def title():
+            left, top, _right, _bottom = _rect(dialog)
+            return left + rnd.randint(200, 500), top + 12
+
+        def in_list():
+            items = Parts(dialog).items
+            _left, _top, right, bottom = _rect(items) if items else (300, 200, 800, 400)
+            return right - rnd.randint(30, 120), bottom - rnd.randint(15, 60)
+
+        def on(name: str):
+            left, top, right, bottom = _rect(handles[name])
+            return rnd.randint(left + 8, right - 8), rnd.randint(top + 4, bottom - 5)
+
+        def some() -> str:
+            return f"button {rnd.randrange(len(panel.buttons))}"
+
+        def last() -> str:
+            return f"button {len(panel.buttons) - 1}"
+
+        def beside_panel():
+            _left, top, right, _bottom = _rect(handles[last()])
+            return right + rnd.randint(15, 60), top + 10
+
+        def window_parts():
+            """The window's title and its cross."""
+            left, top, right, _bottom = _rect(user32.GetAncestor(handles[CRM], GA_ROOT))
+            return (left + 150, top + 15), (right - 30, top + 15)
+
+        # deeds
+
+        def front() -> None:
+            """The save dialog is in front, in the order's folder, the panel on it and done with its work."""
+            until(lambda: not any(t.name == "switcher-save-bar" for t in threading.enumerate()), 6)
+            if system.foreground() != dialog:
+                hand.to(title(), 60)
+                hand.click()
+            if (system.folder(dialog) or ("",))[0] != str(order):
+                system.go_into(dialog, str(order))
+            until(lambda: panel.position is not None, 3)
+
+        def pass_over(name: str | None = None, jump: int = 30) -> None:
+            hand.to(on(name or some()), jump)
+
+        def click_in_list(held: float = HOLD) -> None:
+            hand.to(in_list(), 90)
+            hand.click(held)
+
+        def drag(start, held: float = HOLD) -> None:
+            hand.to(start, 90)
+            hand.press()
             time.sleep(0.05)
+            hand.to((start[0] + rnd.randint(-15, 25), start[1] + rnd.randint(-6, 14)), 6)
+            time.sleep(held)
+            hand.release()
 
-        for _ in range(3):
-            over_the_panel()
-            mouse.to(EMPTY)
-        result("the mouse only passes over the panel", False)
+        def slide_on() -> None:
+            hand.to(beside_panel())
+            hand.press()
+            time.sleep(0.05)
+            hand.to(on(last()), 15)
+            time.sleep(0.05)
+            hand.release()
 
-        for quick in (0.03, 0.08, 0.14, 0.20):
-            over_the_panel()
-            mouse.to(list_of_files, quick)               # off to the list of files …
-            mouse.click(held=0.3)                        # … and a click there, while Tk looks once more
+        def slide_off(back: bool = False) -> None:
+            name = some()
+            hand.to(on(name))
+            hand.press()
+            time.sleep(0.05)
+            hand.to(in_list(), 40)
+            if back:
+                hand.to(on(name), 40)
+                time.sleep(0.05)
+            hand.release()
+
+        def edge_to_caption(name: str) -> None:
+            left, top, right, bottom = _rect(handles[name])
+            hand.to((left + 2, (top + bottom) // 2))
+            hand.press()
+            time.sleep(0.05)
+            hand.to(((left + right) // 2, (top + bottom) // 2), 8)
+            time.sleep(0.05)
+            hand.release()
+
+        def another_window() -> None:
+            hand.to((800, 650), 60)
+            hand.click()
+            time.sleep(rnd.uniform(0.1, 0.6))
+            front()
+
+        def leave_in_a_hurry() -> None:
+            """Another program comes to the front while a button is pressed."""
+            hand.to(on(some()))
+            hand.press()
+            user32.SetForegroundWindow(user32.FindWindowW(None, "Another program"))
+            time.sleep(rnd.uniform(0.1, 0.25))
+            hand.release()
+            if hand.last:
+                hand.last.may_be_lost = True            # the panel may have been hidden meanwhile
+            time.sleep(0.5)
+            front()
+
+        def click(name: str, held: float = 0.08) -> None:
+            hand.to(on(name))
+            time.sleep(rnd.uniform(0.05, 0.2))
+            hand.click(held)
+
+        def click_while_tk_is_busy(name: str) -> None:
+            click_in_list(0.05)
+            time.sleep(0.4)
+            in_tk(lambda: time.sleep(0.8), wait=False)
+            time.sleep(0.1)
+            hand.to(on(name), 40)
+            time.sleep(0.05)
+            hand.click()
+
+        def our_window() -> None:
+            """Opens, is dragged by its title, passed over, maybe clicked, and closed."""
+            in_tk(lambda: open_window(600, 380))
+            time.sleep(0.6)
+            pass_over(CRM)
+            drag(window_parts()[0], rnd.choice([0.05, HOLD]))
+            time.sleep(rnd.choice([0.05, 0.4]))
+            pass_over(CRM, rnd.choice([10, 30, 60]))
+            if rnd.random() < .5:
+                hand.click(rnd.uniform(0.03, 0.16))
+                time.sleep(0.2)
+            pass_over(CLOSE)
+            hand.to(window_parts()[1], 60)
+            hand.click(rnd.choice([0.05, HOLD]))
             time.sleep(0.3)
-            result(f"a click in another program {quick * 1000:.0f} ms after the panel", False)
-            over_the_panel()
-            result("… and the mouse passes over the panel again", False)
-            mouse.to(EMPTY)
+            in_tk(close_window)
+            front()
 
-        # the panel goes away under a pressed button (the dialog closed), and comes back
-        mouse.to(button)
-        mouse.press()
-        time.sleep(0.06)
-        dialog.front = 0
-        time.sleep(0.2)
-        mouse.release()
-        time.sleep(0.3)
-        mouse.to(EMPTY)
-        dialog.front = 1
+        # what comes of it
+
+        before = [0]
+
+        def nothing(what: str) -> None:
+            """No button may have acted since the last such call."""
+            time.sleep(0.5)
+            itself, before[0] = counts["by itself"] - before[0], counts["by itself"]
+            pdf = not counts["clicks"] and (order / "PDF").exists()          # later it is made by a click
+            results.append(f"{what}: {f'{itself} BY ITSELF' if itself else 'nothing'}{', PDF made' if pdf else ''}")
+            if pdf:
+                if not itself:
+                    wrong.append(f"{what}: the folder PDF is there")
+                system.go_into(dialog, str(order))
+                with contextlib.suppress(OSError):
+                    (order / "PDF").rmdir()
+
+        def answered(what: str) -> None:
+            """The last click must have made its button act."""
+            good = hand.last is not None and until(lambda: hand.last.answered, 2)
+            results.append(f"{what}: {'acts' if good else 'LOST'}")
+            if not good:
+                counts["lost"] += 1
+                wrong.append(f"{what}: the button did not act:\n" + "\n".join(lines[-30:]))
+            time.sleep(0.3)
+
+        def report(part: str) -> None:
+            say("ok", f"{part} (seed {seed}): " + "; ".join(results))
+            results.clear()
+
+        results: list[str] = []
+        hand.to(title())
+        hand.click()                                    # to the front
+        if not until(lambda: panel.position is not None and "button 0" in handles, 20):
+            say("FAIL", f"no panel: dialog {dialog:#x}, front {system.foreground():#x}")
+            wrong.append("no panel")
+            return
+        say("ok", f"dialog {_rect(dialog)}, panel {panel.position} {panel.size} {panel.where}, screen "
+                  f"{hand.width}x{hand.height}")
+
+        # nothing is clicked, nothing may happen
+        for _ in range(3):
+            pass_over()
+        nothing("the mouse over the panel")
+        for _ in range(3):
+            pass_over()
+            click_in_list()
+            time.sleep(0.2)
+            pass_over()
+        nothing("a click in the list, over the panel")
+        for _ in range(2):
+            pass_over()
+            drag(title())
+            time.sleep(0.6)
+            pass_over()
+        nothing("the dialog dragged, over the panel")
+        for _ in range(2):
+            slide_on()
+            time.sleep(0.2)
+        nothing("pressed beside the panel, let go on it")
+        for _ in range(2):
+            slide_off()
+            time.sleep(0.1)
+            pass_over()
+        nothing("pressed on it, let go in the list")
+        report("the panel left alone")
+
+        # a click is a click
+        front()
+        for index in range(len(panel.buttons)):
+            click(f"button {index}")
+            answered(f"button {index}")
+            front()
+        slide_off(back=True)
+        answered("slid off and back")
+        front()
+        edge_to_caption("button 1")
+        answered("pressed on the edge, let go on the caption")
+        front()
+        click_while_tk_is_busy("button 1")
+        answered("Tk busy meanwhile")
+        front()
+        click_in_list()
+        click("button 0", 0.03)
+        answered("a quick one right after the list")
+        report("clicks on the panel")
+        counts["clicks"], before[0] = len(hand.clicks), counts["by itself"]
+
+        # a window like F9's
+        front()
+        in_tk(lambda: open_window(250, 380))
         time.sleep(0.8)
-        over_the_panel()
-        result("the panel went away under a pressed button, came back, the mouse passes over it", False)
-        mouse.to(EMPTY)
+        for _ in range(2):
+            pass_over(CRM)
+            drag(window_parts()[0])
+            time.sleep(0.2)
+            pass_over(CRM)
+            pass_over(CLOSE)
+        nothing("the window dragged, over its buttons")
+        for _ in range(2):
+            pass_over(CRM)
+            click_in_list()
+            time.sleep(0.2)
+            pass_over(CRM)
+        nothing("a click in another program, over its buttons")
+        click(CRM)
+        answered(CRM)
+        for moves in (True, False):                     # closed by its cross; the next opens with a button under the mouse
+            (left, top, *_), (x, y, *_) = _rect(user32.GetAncestor(handles[CRM], GA_ROOT)), _rect(handles[CRM])
+            pass_over(CLOSE)
+            hand.to(window_parts()[1], 90)
+            hand.click(HOLD)
+            time.sleep(0.4)
+            in_tk(lambda dx=x - left + 40, dy=y - top + 12: open_window(hand.x - dx, hand.y - dy))
+            time.sleep(0.8)
+            if hand.under() != CRM:
+                say("ok", f"the window opened beside the mouse: {hand.x},{hand.y}, the button at {_rect(handles[CRM])}")
+            if moves:
+                hand.to((hand.x + 5, hand.y + 3), 1)
+                nothing("the next window opens under the mouse")
+            else:
+                hand.click()
+                answered("a click without a move on a window that has just opened")
+        in_tk(close_window)
+        report("a window of ours")
 
-        # a window of ours opens right under the mouse (F9: «Исправить в CRM»)
-        over_the_panel()
-        mouse.to(list_of_files, 0.08)
-        mouse.click(held=0.3)
-        time.sleep(0.3)
-        mouse.to(EMPTY)
-        window = {}
+        # everything at random
+        front()
+        hand.clicks.clear()
+        deeds = [(lambda: pass_over(jump=rnd.choice([8, 20, 45, 90])), 30), (lambda: click(some(), rnd.uniform(.03, .16)), 16),
+                 (lambda: click_in_list(rnd.uniform(0.05, HOLD)), 22), (lambda: drag(title(), rnd.uniform(0.02, HOLD)), 10),
+                 (slide_on, 5), (slide_off, 5), (lambda: slide_off(back=True), 3), (another_window, 5),
+                 (leave_in_a_hurry, 4), (our_window, 6)]
+        end, count, clicks, lost = time.monotonic() + SECONDS, 0, 0, 0
+        while time.monotonic() < end and len(wrong) < 4 and user32.IsWindow(dialog):
+            count += 1
+            rnd.choices([deed for deed, _ in deeds], [weight for _, weight in deeds])[0]()
+            time.sleep(rnd.choice([0, 0.03, 0.1, 0.4]))
+            old = [c for c in hand.clicks if c.answered or time.monotonic() - c.at > 1.5]
+            for one in old:
+                hand.clicks.remove(one)
+                clicks += 1
+                if not one.answered and not one.may_be_lost:
+                    lost += 1
+                    story("hand", f"the click on {one.on} was LOST")
+                    say("ok", "a click no button answered:\n" + "\n".join(lines[-25:]))
+            if panel.position is None or rnd.random() < .3:
+                time.sleep(0.4)
+                front()
+        results.append(f"{count} deeds, {clicks} clicks, {lost} lost, {counts['by itself'] - before[0]} by itself")
+        counts["clicks"] += clicks
+        counts["lost"] += lost
+        if lost > 1 + clicks // 5:
+            wrong.append(f"{lost} of {clicks} clicks were lost")
+        report("at random")
 
-        def open_window():
-            top = window["top"] = ctk.CTkToplevel(root)
-            top.geometry(f"260x120+{EMPTY[0] - 130}+{EMPTY[1] - 60}")
-            top.attributes("-topmost", True)
-            ctk.CTkButton(top, text="Исправить в CRM", command=lambda: clicks.append("CRM")).pack(fill="both", expand=True)
-
-        in_tk(open_window)
-        time.sleep(0.8)
-        mouse.to((EMPTY[0] + 12, EMPTY[1] + 6))
-        result("a window with a button opens under the mouse", False)
-        mouse.click()
-        result("a click on that button", True)
-        in_tk(lambda: window["top"].destroy())
-
-        mouse.to(button)
-        time.sleep(0.1)
-        mouse.click()
-        result("a click on the panel", True)
-        mouse.to(EMPTY)
-        time.sleep(0.4)
-        mouse.to(button)
-        mouse.press()
-        time.sleep(0.05)
-        mouse.to(EMPTY)
-        mouse.release()
-        result("pressed on the panel, let go elsewhere", False)
-        mouse.to(list_of_files)
-        mouse.press()
-        time.sleep(0.05)
-        mouse.to(button)
-        mouse.release()
-        result("pressed elsewhere, let go on the panel", False)
-        over_the_panel()
-        mouse.to(list_of_files, 0.08)
-        mouse.press()
-        mouse.to(button, 0.1)                            # back over the panel with the button held
-        time.sleep(0.3)
-        mouse.release()
-        result("pressed elsewhere right after the panel, let go on it", False)
-        mouse.to(EMPTY)
-        time.sleep(0.4)
-        mouse.to(button)
-        time.sleep(0.05)
-        mouse.click(held=0.03)
-        result("a quick click on the panel after all that", True)
-
-    def hand():
+    def hand_thread():
         try:
             user()
         finally:
             done.set()
 
     def broken(what):
-        failed.append("check")
+        wrong.append("check")
         say("FAIL", f"the check itself: {what.exc_type.__name__}: {what.exc_value} (line {what.exc_traceback.tb_lineno})")
+        done.set()
 
     threading.excepthook = broken
-
-    other = subprocess.Popen([sys.executable, __file__, "--another-program"])
+    others = [subprocess.Popen([sys.executable, __file__, "--save-dialog", str(order)]),
+              subprocess.Popen([sys.executable, __file__, "--another-program"])]
     try:
-        threading.Thread(target=hand, daemon=True).start()
+        threading.Thread(target=hand_thread, daemon=True).start()
         root.after(20, poll)
         root.mainloop()
     finally:
-        other.kill()
-    print("failed:", failed or "nothing")
-    return 1 if failed else 0
+        for other in others:
+            other.kill()
+    say("ok" if counts["by itself"] or not LIBRARY else "FAIL", f"all: {counts}")
+    if LIBRARY:
+        return 0 if counts["by itself"] else 1
+    for what in wrong[:4]:
+        say("FAIL", what)
+    return 1 if wrong else 0
 
 
 if __name__ == "__main__":
-    if "--another-program" in sys.argv:
+    if "--save-dialog" in sys.argv:
+        save_dialog(sys.argv[-1])
+    elif "--another-program" in sys.argv:
         another_program()
     else:
-        faulthandler.dump_traceback_later(100, exit=True)
+        faulthandler.dump_traceback_later(120 + SECONDS, exit=True)
         sys.exit(main())

@@ -16,9 +16,8 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 
-import customtkinter as ctk
-
 from . import ctp_enter, ctp_number, ctp_run
+from .ctk import ctk
 from .ctp import LocalDisk, Refusal, locate, long_path
 from .ctp_crm import Crm
 from .ctp_reader import Reader

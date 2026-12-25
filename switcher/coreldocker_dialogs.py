@@ -6,8 +6,6 @@ import dataclasses
 import tkinter as tk
 from collections.abc import Callable
 
-import customtkinter as ctk
-
 from .coreldocker import (
     CHECKS,
     COLUMNS,
@@ -22,6 +20,7 @@ from .coreldocker import (
     auto_title,
     problem,
 )
+from .ctk import ctk
 from .gui import CARD_BORDER, MUTED, NEUTRAL, NEUTRAL_HOVER, TEXT, _set_icon
 from .savebar import darker, normal_color
 

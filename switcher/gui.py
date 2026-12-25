@@ -18,10 +18,9 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-import customtkinter as ctk
-
 from . import __version__, ahk, autostart, updater
 from .controller import parse_hotkey
+from .ctk import ctk
 from .engine import split_core
 from .hotkeys import ACTIONS, MODIFIER_KEYSYMS, build_spec as build_hotkey, format_hotkey
 from .hotkeys import key_name as hotkey_key_name

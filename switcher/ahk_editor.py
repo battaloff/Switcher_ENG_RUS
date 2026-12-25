@@ -11,9 +11,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
-import customtkinter as ctk
-
 from .ahk import name_of, read_script, script_version, write_script
+from .ctk import ctk
 from .gui import CARD_BG, MUTED, TEXT, _set_icon
 
 log = logging.getLogger(__name__)

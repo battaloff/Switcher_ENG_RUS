@@ -7,9 +7,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
-import customtkinter as ctk
-
 from .config import CtpCrm
+from .ctk import ctk
 
 KEYS = [f"F{i}" for i in range(1, 13)]
 PASSWORD_PLACEHOLDER = "••••••••"

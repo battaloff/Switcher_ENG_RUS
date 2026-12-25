@@ -38,10 +38,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -e ".[gui,dev]" pyinstaller
 
-      # Real mouse, real panel: a button of Switcher must not act when the mouse only passes over it.
+      # Real mouse, real save dialog: a button of Switcher acts on a click on it and never by itself.
       - name: Buttons and the mouse
-        timeout-minutes: 3
-        run: python tools/windows_mouse_check.py
+        timeout-minutes: 4
+        run: python tools/windows_mouse_check.py 44
 
       - name: Unit tests
         run: python -m pytest -q
