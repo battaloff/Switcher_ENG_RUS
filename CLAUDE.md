@@ -50,8 +50,8 @@ builds the installer, runs every check on windows-latest and publishes the GitHu
 (installer + `releases.json`) only if all pass; the running app then offers the update. A pushed
 version that never got published is folded into the next CHANGELOG section. Pushes without a new
 version are only built and tested. While a release is being built push nothing that changes `.github/workflows`:
-0.9.10 passed every check and `gh release create` was refused — the released commit's workflow files must be the
-ones on the branch.
+0.9.10 passed every check and `gh release create` was refused, most likely because the workflow files on the branch
+were no longer those of the commit it released (the next build, with nothing pushed over them, went out).
 
 A version the user wants taken back goes into `packaging/windows/WITHDRAWN.txt` (0.7.5 and 0.7.6
 are there): CI never publishes it again and `releases.json` leaves it out. This session can't delete
