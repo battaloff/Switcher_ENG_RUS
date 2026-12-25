@@ -132,5 +132,13 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "$RELEASE_TAG was published while this run was building"; exit 0
           fi
-          gh release create "$RELEASE_TAG" dist/SwitcherSetup-*.exe dist/releases.json \
-            --target "$GITHUB_SHA" --title "Switcher $RELEASE_VERSION" --notes-file release-notes.md
+          for try in 1 2 3; do
+            if gh release create "$RELEASE_TAG" dist/SwitcherSetup-*.exe dist/releases.json \
+              --target "$GITHUB_SHA" --title "Switcher $RELEASE_VERSION" --notes-file release-notes.md 2>refused.txt
+            then exit 0; fi
+            cat refused.txt
+            echo "::warning title=Publish release, try $try::$(tr '\n' ' ' < refused.txt)"
+            gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -q false && exit 0
+            sleep 20
+          done
+          exit 1

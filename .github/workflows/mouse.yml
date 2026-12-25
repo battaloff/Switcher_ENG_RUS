@@ -1,12 +1,11 @@
 name: Mouse
 
-# Temporary: questions to a real Windows, several at once.
+# Temporary: Switcher's buttons, the panel and a real mouse, on several machines at once.
 on:
   push:
     paths:
       - ".github/workflows/mouse.yml"
-      - "tools/windows_probe.py"
-      - "tests/test_gui.py"
+      - "tools/windows_mouse_check.py"
 
 permissions:
   contents: read
@@ -16,18 +15,20 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
-  probe:
+  mouse:
     runs-on: windows-latest
-    timeout-minutes: 14
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
-        what: ["1", "2", "3", "4"]
+        seed: ["11", "22", "33", "44", "55", "66"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[gui,dev]"
-      - run: |
-          for ($i = 0; $i -lt 4; $i++) { python -m pytest -q tests; if ($LASTEXITCODE) { exit 1 } }
+      - name: What a mouse does to the buttons
+        env:
+          MOUSE_SECONDS: "120"
+        run: python tools/windows_mouse_check.py ${{ matrix.seed }}

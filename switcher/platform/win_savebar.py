@@ -89,7 +89,7 @@ ole32.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
 WM_GETTEXT, WM_SETTEXT, WM_NEXTDLGCTL = 0x000D, 0x000C, 0x0028
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 EM_GETSEL, EM_SETSEL = 0x00B0, 0x00B1
-VK_RETURN, VK_ESCAPE, VK_MENU, VK_CONTROL, VK_D, VK_L = 0x0D, 0x1B, 0x12, 0x11, 0x44, 0x4C
+VK_RETURN, VK_ESCAPE, VK_MENU, VK_CONTROL, VK_D, VK_L, VK_LBUTTON = 0x0D, 0x1B, 0x12, 0x11, 0x44, 0x4C, 0x01
 MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, both Win keys
 CB_SHOWDROPDOWN = 0x014F
 TB_BUTTONCOUNT, TB_GETITEMRECT = 0x0418, 0x041D
@@ -498,7 +498,7 @@ class WindowsSaveDialogs:
         """Open ``folder`` in the dialog through its address bar: the file name is not touched, and a folder selected
         in the list does not matter.
 
-        Never through the file name box and «Сохранить» or Enter, as it did up to 0.9.10 when the bar would not open
+        Never through the file name box and «Сохранить» or Enter, as it did up to 0.9.9 when the bar would not open
         (the user had clicked somewhere else at that moment): the dialog does not always notice a path put in that
         box, and saved the user's file under its old name, beside "PDF" instead of in it."""
         self.last_route = ""
@@ -511,11 +511,12 @@ class WindowsSaveDialogs:
         deadline, tries = time.monotonic() + timeout, 0
         while keys_free and time.monotonic() < deadline and (items := Parts(hwnd).items) is not None:
             tries += 1
-            if self._through_address_bar(hwnd, items, folder.rstrip("\\") + "\\"):
-                if self._arrives(hwnd, folder, timeout):
-                    self.last_route = f"address bar ({self.address_key}{f', try {tries}' if tries > 1 else ''})"
-                    return True
-                break                                    # it was told to and did not: no such folder, no rights
+            user32.GetAsyncKeyState(VK_LBUTTON)          # from here on: has the user clicked meanwhile?
+            told = self._through_address_bar(hwnd, items, folder.rstrip("\\") + "\\")
+            if told and (self._arrives(hwnd, folder, 0.5) or not user32.GetAsyncKeyState(VK_LBUTTON) & 0x8001
+                         and self._arrives(hwnd, folder, timeout)):
+                self.last_route = f"address bar ({self.address_key}{f', try {tries}' if tries > 1 else ''})"
+                return True
             time.sleep(0.25)                             # the user is clicking there too: once more
         self._leave_address_bar(hwnd)
         log.warning("save bar: the dialog did not open %s (tries: %d)", folder, tries)
@@ -610,12 +611,14 @@ class WindowsSaveDialogs:
         for ancestor in _ancestors(edit, hwnd):  # the list of recent folders, if it is down: with it
             if _class(ancestor) == "ComboBox":   # open, Enter could take a folder from it
                 send_message(ancestor, CB_SHOWDROPDOWN, 0, 0)
-        if not set_text(edit, text) or self._address_edit(hwnd) != edit:
-            log.info("save bar: address bar: could not put the folder there")
+        # (the text: the user may be typing the file name, and a letter of it has gone here)
+        if not set_text(edit, text) or self._address_edit(hwnd) != edit or get_text(edit) != text:
+            log.info("save bar: address bar: could not put the folder there (%r)", get_text(edit))
             self._leave_address_bar(hwnd)
             return False
         log.info("save bar: address bar: the folder is there, Enter")
-        self._key_in(edit, VK_RETURN)
+        if not self._key_in(edit, VK_RETURN):
+            return True                       # the box is gone, or the dialog is busy: it is opening the folder
         for _ in range(20):
             if self._address_edit(hwnd) != edit:
                 return True
@@ -627,13 +630,14 @@ class WindowsSaveDialogs:
         return True
 
     @staticmethod
-    def _key_in(edit: int, vk: int) -> None:
+    def _key_in(edit: int, vk: int) -> bool:
         """A key for that box alone.  One from the keyboard goes wherever the keyboard is by then: if the user has
-        just clicked in the file name box or in the list of files, Enter there saves the file and Esc closes the
-        dialog; a posted one does too.  Sent to the box itself, it does its work there or nothing at all."""
-        scan = user32.MapVirtualKeyW(vk, 0) << 16
-        send_message(edit, WM_KEYDOWN, vk, scan | 1)
-        send_message(edit, WM_KEYUP, vk, scan | 0xC0000001)
+        just clicked in the file name box or in the list of files, or the dialog was busy, Enter there saves the
+        file and Esc closes the dialog; a posted one does too.  Sent to the box itself, it does its work there or
+        nothing at all.  False: the dialog has not answered."""
+        scan, answer = user32.MapVirtualKeyW(vk, 0) << 16, ctypes.c_size_t()
+        return all(user32.SendMessageTimeoutW(edit, message, vk, scan | flags, SMTO_ABORTIFHUNG, 500, ctypes.byref(answer))
+                   for message, flags in ((WM_KEYDOWN, 1), (WM_KEYUP, 0xC0000001)))
 
     def _leave_address_bar(self, hwnd: int) -> None:
         edit = self._address_edit(hwnd)

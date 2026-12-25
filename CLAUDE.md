@@ -49,7 +49,9 @@ it), then push to the default branch (`claude/remote-control-za56cu`). `.github/
 builds the installer, runs every check on windows-latest and publishes the GitHub release
 (installer + `releases.json`) only if all pass; the running app then offers the update. A pushed
 version that never got published is folded into the next CHANGELOG section. Pushes without a new
-version are only built and tested.
+version are only built and tested. While a release is being built push nothing that changes `.github/workflows`:
+0.9.10 passed every check and `gh release create` was refused — the released commit's workflow files must be the
+ones on the branch.
 
 A version the user wants taken back goes into `packaging/windows/WITHDRAWN.txt` (0.7.5 and 0.7.6
 are there): CI never publishes it again and `releases.json` leaves it out. This session can't delete
@@ -138,16 +140,16 @@ double click, stops/reloads them with their tray-menu WM_COMMANDs, syntax-checks
 `ahk_conflicts.py` parses hotkeys/hotstrings and reports clashes with Switcher's keys and
 snippets; `ahk_hotkeys.py` relabels and adds hotkeys for the «Клавиши AHK» page.
 
-**«Сохранить как» panel.** `savebar.py` (pure: the dialog's folder from its address bar text,
-what a button copies, the "PDF" plan, placement), `platform/win_savebar.py` (the dialog's parts:
-the "Адрес: …" toolbar, the row of «Новая папка» between the address band and the panes, the file
-name box; opening a folder through the address bar — a click posted to its empty part after the
-last folder (works in any language of Windows), else Ctrl+L, else Alt+D (English only: it did nothing
-on the user's Russian Windows); never F4, which drops the recent-folders list over the dialog and
-made the user withdraw 0.7.5–0.7.6 — and only failing that the file name box with WM_SETTEXT +
-Enter, never typed (typing drops its suggestions down)), `savebar_ui.py` (a non-activating Tk strip on the Tk thread that polls the foreground
-window; button work runs on its own thread). Its hotkeys are swallowed in
-`WindowsBackend._hook_filter` only while its dialog is in front. Settings: `Config.save_bar`.
+**«Сохранить как» panel.** `savebar.py` (pure: the dialog's folder from its address bar text, what a button copies,
+the "PDF" plan, placement), `platform/win_savebar.py` (the dialog's parts: the "Адрес: …" toolbar, the row of «Новая
+папка» between the address band and the panes, the file name box; opening a folder through the address bar — a click
+posted to its empty part after the last folder (works in any language of Windows), else Ctrl+L, else Alt+D (English
+only: it did nothing on the user's Russian Windows); never F4, which drops the recent-folders list over the dialog
+and made the user withdraw 0.7.5–0.7.6; Enter is sent to that box itself (`_key_in`): one from the keyboard saved
+the file when the user had clicked elsewhere meanwhile, and so did the file name box + «Сохранить», the way of last
+resort up to 0.9.9 — it tries again instead, and never presses «Сохранить»), `savebar_ui.py` (a non-activating Tk
+strip on the Tk thread that polls the foreground window; button work runs on its own thread). Its hotkeys are
+swallowed in `WindowsBackend._hook_filter` only while its dialog is in front. Settings: `Config.save_bar`.
 
 **«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer (`ctp_ui.CrmKeys`, on a thread of its own):
 `ctp.read_order` (the folder's rules, pure), `ctp_number` (F7's counter and renaming), `ctp_reader` (the CRM's

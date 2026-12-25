@@ -608,23 +608,16 @@ class Hand:
     def __init__(self, button, monkeypatch):
         from switcher import ctk
 
-        self.button, self.ctk, self.captured, self.story = button, ctk, False, []
+        self.button, self.ctk, self.captured = button, ctk, False
         monkeypatch.setattr(ctk, "mouse", ctk.Mouse())
         ctk.mouse.listens = ctk.mouse.hears = True
 
     def tk(self, *events, part=None, x=5, y=5):
         for event in events:
             (part or self.button._text_label or self.button._canvas).event_generate(f"<{event}>", x=x, y=y)
-            self.tell(f"Tk says {event} at {x},{y}")
 
     def windows(self, message, part=None):
         self.ctk.mouse.heard(message, (part or self.button._text_label or self.button._canvas).winfo_id(), self.captured)
-        self.tell(f"Windows says {message:#x}")
-
-    def tell(self, what):
-        button, mouse = self.button, self.ctk.mouse
-        self.story.append(f"{what}: inside {button._mouse_inside}, blink {button._click_animation_running}, pressed "
-                          f"{mouse.pressed}, clicked {mouse.clicked}")
 
     def move(self, *tk, **where):
         """A move over the button, and all that Tk says on it."""
@@ -655,7 +648,11 @@ def hand(monkeypatch):
     acted = []
     button = gui.ctk.CTkButton(top, text="Исправить в CRM", command=lambda: acted.append(1))
     button.pack()
-    ROOT.update()
+    for _ in range(200):                                     # on Windows the library hides a new window for a moment
+        ROOT.update()                                        # (to color its title), and a hidden one hears nothing
+        if button._text_label.winfo_viewable():
+            break
+        time.sleep(0.01)
     hand = Hand(button, monkeypatch)
     hand.acted = acted
     yield hand
@@ -728,10 +725,9 @@ def test_every_part_of_a_button_takes_a_click(hand):
     button.configure(text="")
     button.configure(text="Другая надпись")                  # the library makes the caption anew
     ROOT.update()
-    hand.tell("a new caption")
     hand.move("Enter")
     hand.click()
-    assert hand.acted == [1, 1], "\n".join(hand.story)
+    assert hand.acted == [1, 1]
     hand.move("Leave", "Enter", part=button._canvas)
     hand.press(button._canvas)
     hand.move("Leave", part=button._canvas)                  # pressed on the edge, let go on the caption
