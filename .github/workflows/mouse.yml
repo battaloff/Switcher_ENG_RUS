@@ -1,12 +1,11 @@
 name: Mouse
 
-# Switcher's buttons and a real mouse, on several machines at once; two of them with the library's own buttons,
-# where the check must see the fault.
+# Temporary: questions to a real Windows, several at once.
 on:
   push:
     paths:
       - ".github/workflows/mouse.yml"
-      - "tools/windows_mouse_check.py"
+      - "tools/windows_probe.py"
 
 permissions:
   contents: read
@@ -16,20 +15,21 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
-  mouse:
+  probe:
     runs-on: windows-latest
     timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        how: ["11", "22", "33", "44", "55", "66 --library", "77 --library"]
+        what:
+          - "tools/windows_probe.py button"
+          - "tools/windows_probe.py enter"
+          - "tools/windows_probe.py enter "
+          - "-m pytest -q tests/test_gui.py"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e ".[gui]"
-      - name: What a mouse does to the buttons
-        env:
-          MOUSE_SECONDS: "80"
-        run: python tools/windows_mouse_check.py ${{ matrix.how }}
+      - run: python -m pip install -e ".[gui,dev]"
+      - run: python ${{ matrix.what }}
