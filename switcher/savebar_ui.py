@@ -59,6 +59,7 @@ class SaveBarPanel:
     RECHECK_FOR = 8.0     # … for this long: a slow dialog gets its file browser late
     LAYOUT_EVERY = 0.4    # re-measure the dialog's rows this often (and whenever it moves)
     SETTLE = 0.3          # a dialog that just came to the front is still being drawn: wait this long
+    ROW_GONE = 1.5        # while the dialog opens a folder its row of «Новая папка» is away for a moment: up to this
 
     def __init__(self, root, app, system=None):
         if system is None:
@@ -76,6 +77,7 @@ class SaveBarPanel:
         self._built: tuple | None = None
         self._checked: dict[int, tuple[bool, float, float]] = {}  # hwnd → (save dialog, first seen, last look)
         self._layout: tuple[int, tuple, float, Geometry] | None = None
+        self._row_seen: tuple[int, float, Geometry] | None = None  # the dialog, when, and where its row was
         self.gap_points: list[int] = []   # the middle of each gap between buttons, from the panel's left
         self._see_through = ""
         self._work = threading.Lock()
@@ -150,6 +152,12 @@ class SaveBarPanel:
         if geometry is None:
             self._layout = None
             return None
+        if geometry.row is not None:
+            self._row_seen = (hwnd, now, geometry)
+        elif self._row_seen is not None:
+            dialog, seen, before = self._row_seen
+            if dialog == hwnd and before.dialog == geometry.dialog and now - seen < self.ROW_GONE:
+                return before  # stay there: the panel jumped above the dialog and back on opening "PDF"
         self._layout = (hwnd, geometry.dialog, now, geometry)
         return geometry
 

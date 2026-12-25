@@ -132,7 +132,13 @@ class Hand:
 def main() -> int:
     from switcher import ctk as ours
     from switcher.config import Config
-    from switcher.platform.win_savebar import Parts, WindowsSaveDialogs, _rect, user32
+    from switcher.platform.win_savebar import (
+        Parts,
+        WindowsSaveDialogs,
+        _rect,
+        get_text,
+        user32,
+    )
     from switcher.savebar_ui import SaveBarPanel
 
     if LIBRARY:
@@ -294,6 +300,10 @@ def main() -> int:
             _left, _top, right, bottom = _rect(items) if items else (300, 200, 800, 400)
             return right - rnd.randint(30, 120), bottom - rnd.randint(15, 60)
 
+        def in_name():
+            left, top, right, bottom = _rect(Parts(dialog).file_edit)
+            return rnd.randint((left + right) // 2, right - 40), (top + bottom) // 2
+
         def on(name: str):
             left, top, right, bottom = _rect(handles[name])
             return rnd.randint(left + 8, right - 8), rnd.randint(top + 4, bottom - 5)
@@ -315,9 +325,12 @@ def main() -> int:
 
         # deeds
 
+        def working() -> bool:
+            return any(thread.name == "switcher-save-bar" for thread in threading.enumerate())
+
         def front() -> None:
             """The save dialog is in front, in the order's folder, the panel on it and done with its work."""
-            until(lambda: not any(t.name == "switcher-save-bar" for t in threading.enumerate()), 6)
+            until(lambda: not working(), 8)
             if system.foreground() != dialog:
                 hand.to(title(), 60)
                 hand.click()
@@ -340,6 +353,11 @@ def main() -> int:
         def click_in_list(held: float = HOLD) -> None:
             hand.to(in_list(), 90)
             hand.click(held)
+
+        def click_in_name() -> None:
+            if Parts(dialog).file_edit:
+                hand.to(in_name(), 120)
+                hand.click(0.05)
 
         def drag(start, held: float = HOLD) -> None:
             hand.to(start, 90)
@@ -428,6 +446,17 @@ def main() -> int:
 
         before = [0]
 
+        def saved(what: str) -> bool:
+            """Has the dialog closed?  Nobody here presses «Сохранить» or «Отмена»: then the panel did."""
+            nonlocal dialog
+            if user32.IsWindow(dialog):
+                return False
+            time.sleep(0.4)
+            answer = (order.parent / ANSWERS).read_text(encoding="utf-8").splitlines()[-1]
+            wrong.append(f"{what}: the dialog closed by itself, {answer}:\n" + "\n".join(lines[-45:]))
+            dialog = take_dialog(8)
+            return True
+
         def nothing(what: str) -> None:
             """No button may have acted since the last such call."""
             time.sleep(0.5)
@@ -512,6 +541,25 @@ def main() -> int:
         report("clicks on the panel")
         counts["clicks"], before[0] = len(hand.clicks), counts["by itself"]
 
+        # the panel opens "PDF" while the user clicks elsewhere in the dialog: the file must not be saved meanwhile
+        for where, place in (("the file name", in_name), ("the list", in_list)):
+            opened = []
+            for wait in (0, 0.03, 0.06, 0.1, 0.2):
+                front()
+                name = get_text(Parts(dialog).file_edit)
+                aim("button 0")
+                hand.click(0.05)
+                time.sleep(wait)
+                hand.click(0.05, at=place())
+                until(lambda: not working(), 8)
+                if not saved(f"a click in {where} {wait * 1000:.0f} ms after the panel's button"):
+                    opened.append((system.folder(dialog) or ("",))[0] == str(order / "PDF"))
+                    if get_text(Parts(dialog).file_edit) != name:
+                        wrong.append(f"the file name changed: {name!r}, now {get_text(Parts(dialog).file_edit)!r}")
+            results.append(f"a click in {where} right after the button: nothing saved {len(opened)} of 5, "
+                           f"PDF open {sum(opened)}")
+        report("the user in a hurry")
+
         # a window like F9's
         front()
         in_tk(lambda: open_window(250, 380))
@@ -555,16 +603,11 @@ def main() -> int:
         deeds = [(lambda: pass_over(jump=rnd.choice([8, 20, 45, 90])), 30), (lambda: click(some(), rnd.uniform(.03, .16)), 16),
                  (lambda: click_in_list(rnd.uniform(0.05, HOLD)), 22), (lambda: drag(title(), rnd.uniform(0.02, HOLD)), 10),
                  (slide_on, 5), (slide_off, 5), (lambda: slide_off(back=True), 3), (another_window, 5),
-                 (leave_in_a_hurry, 4), (our_window, 6)]
+                 (leave_in_a_hurry, 4), (our_window, 6), (click_in_name, 14)]
         end, count, clicks, lost, closed = time.monotonic() + SECONDS, 0, 0, 0, 0
         while time.monotonic() < end and len(wrong) < 4 and dialog:
-            if not user32.IsWindow(dialog):
+            if saved("at random"):
                 closed += 1
-                time.sleep(0.3)
-                answer = (order.parent / ANSWERS).read_text(encoding="utf-8").splitlines()[-1]
-                if closed < 4:
-                    say("ok", f"the dialog closed: {answer}; before that:\n" + "\n".join(lines[-45:]))
-                dialog = take_dialog(5)
                 continue
             count += 1
             rnd.choices([deed for deed, _ in deeds], [weight for _, weight in deeds])[0]()
@@ -623,5 +666,5 @@ if __name__ == "__main__":
     elif "--another-program" in sys.argv:
         another_program()
     else:
-        faulthandler.dump_traceback_later(120 + SECONDS, exit=True)
+        faulthandler.dump_traceback_later(180 + SECONDS, exit=True)
         sys.exit(main())
