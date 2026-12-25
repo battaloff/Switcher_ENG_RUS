@@ -55,43 +55,60 @@ def button() -> None:
         return answer
 
     ours.Mouse.click_ends_on = traced_ends
-    top = gui.ctk.CTkToplevel(root)
-    top.attributes("-topmost", True)
-    acted = []
-    b = gui.ctk.CTkButton(top, text="Исправить в CRM", command=lambda: acted.append(1))
-    b.pack()
-    root.update()
-    state = {"captured": False}
+    user32 = ctypes.WinDLL("user32")
+    verdicts = []
+    for turn in range(3):
+        for place in ("far", "caption", "edge", "beside", "moving"):
+            lines.clear()
+            ours.mouse = ours.Mouse()
+            ours.mouse.listens = ours.mouse.hears = True
+            top = gui.ctk.CTkToplevel(root)
+            top.attributes("-topmost", True)
+            acted = []
+            b = gui.ctk.CTkButton(top, text="Исправить в CRM", command=lambda acted=acted: acted.append(1))
+            b.pack()
+            root.update()
+            left, upper = top.winfo_rootx(), top.winfo_rooty()
+            x, y = {"far": (900, 700), "caption": (left + 70, upper + 14), "edge": (left + 1, upper + 14),
+                    "beside": (left - 20, upper + 14), "moving": (left + 70, upper + 14)}[place]
+            user32.SetCursorPos(x, y)
+            if place != "moving":
+                time.sleep(0.05)
+                root.update()
+            state = {"captured": False}
 
-    def heard(message, part):
-        ours.mouse.heard(message, part.winfo_id(), state["captured"])
-        lines.append(f"heard {message:#x} for {part.winfo_id()} ({part}): pressed {ours.mouse.pressed}, clicked {ours.mouse.clicked}")
+            def heard(message, part, state=state):
+                ours.mouse.heard(message, part.winfo_id(), state["captured"])
 
-    def click(part):
-        heard(ours.WM_LBUTTONDOWN, part)
-        part.event_generate("<ButtonPress-1>", x=5, y=5)
-        lines.append(f"  after the press: pressed {ours.mouse.pressed}")
-        state["captured"] = True
-        heard(ours.WM_LBUTTONUP, part)
-        part.event_generate("<ButtonRelease-1>", x=5, y=5)
-        state["captured"] = False
-        time.sleep(0.12)
-        root.update()
-        lines.append(f"acted {acted}, inside {b._mouse_inside}")
+            def click(part, state=state, acted=acted, b=b):
+                heard(ours.WM_LBUTTONDOWN, part)
+                part.event_generate("<ButtonPress-1>", x=5, y=5)
+                lines.append(f"  after the press: pressed {ours.mouse.pressed}, inside {b._mouse_inside}")
+                state["captured"] = True
+                heard(ours.WM_LBUTTONUP, part)
+                part.event_generate("<ButtonRelease-1>", x=5, y=5)
+                state["captured"] = False
+                time.sleep(0.12)
+                root.update()
+                lines.append(f"acted {acted}, inside {b._mouse_inside}")
 
-    x, y = root.winfo_pointerxy()
-    lines.append(f"pointer at {x},{y}, over {root.winfo_containing(x, y)}; window {top.winfo_rootx()},{top.winfo_rooty()} "
-                 f"{top.winfo_width()}x{top.winfo_height()}")
-    b._canvas.event_generate("<Enter>", x=5, y=5)
-    click(b._canvas)
-    lines.append("-- a new caption")
-    b.configure(text="")
-    b.configure(text="Другая надпись")
-    root.update()
-    lines.append(f"caption {b._text_label} mapped {b._text_label.winfo_ismapped()} id {b._text_label.winfo_id()}")
-    b._text_label.event_generate("<Enter>", x=5, y=5)
-    click(b._text_label)
-    say("\n".join(lines))
+            lines.append(f"the pointer {place} at {x},{y}; window {left},{upper} {top.winfo_width()}x{top.winfo_height()}")
+            heard(ours.WM_MOUSEMOVE, b._canvas)
+            b._canvas.event_generate("<Enter>", x=5, y=5)
+            click(b._canvas)
+            b.configure(text="")
+            b.configure(text="Другая надпись")
+            root.update()
+            lines.append(f"a new caption {b._text_label} id {b._text_label.winfo_id()}, inside {b._mouse_inside}")
+            heard(ours.WM_MOUSEMOVE, b._text_label)
+            b._text_label.event_generate("<Enter>", x=5, y=5)
+            click(b._text_label)
+            verdicts.append(f"{turn} {place}: {acted}")
+            if acted != [1, 1]:
+                say("\n".join(lines))
+            top.destroy()
+            root.update()
+    say("; ".join(verdicts))
 
 
 def enter() -> None:
@@ -197,6 +214,83 @@ def enter() -> None:
     other.kill()
 
 
+def clicks() -> None:
+    """The dialog is told to open "PDF" while the user clicks in the file name box or in the list."""
+    import windows_mouse_check as check
+
+    from switcher.platform import win_savebar as w
+
+    user32 = w.user32
+    lines: list[str] = []
+    began = time.monotonic()
+
+    class Story(logging.Handler):
+        def emit(self, record):
+            lines.append(f"{(time.monotonic() - began) * 1000:.0f} {record.getMessage()}")
+
+    logging.getLogger("switcher").setLevel(logging.INFO)
+    logging.getLogger("switcher").addHandler(Story())
+    order = Path(os.path.realpath(tempfile.mkdtemp(prefix="order-"))) / "ACME 4 pl"
+    (order / "PDF").mkdir(parents=True)
+    other = subprocess.Popen([sys.executable, check.__file__, "--save-dialog", str(order)])
+    system = w.WindowsSaveDialogs()
+    user32.FindWindowExW.argtypes = (w.wintypes.HWND, w.wintypes.HWND, w.wintypes.LPCWSTR, w.wintypes.LPCWSTR)
+    user32.FindWindowExW.restype = w.wintypes.HWND
+    hand = check.Hand(lambda *a: None)
+
+    def find() -> int:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            found = user32.FindWindowExW(None, None, "#32770", None)
+            while found and not (user32.IsWindowVisible(found) and system.is_save_dialog(found)):
+                found = user32.FindWindowExW(None, found, "#32770", None)
+            if found:
+                time.sleep(1.2)
+                user32.SetWindowPos(found, None, 20, 20, 960, 560, 0x0004 | 0x0010)
+                time.sleep(0.4)
+                hand.to((400, 32), 60)
+                hand.click()
+                time.sleep(0.3)
+                return int(found)
+            time.sleep(0.2)
+        raise SystemExit("no dialog")
+
+    results: list[str] = []
+    dialog = find()
+    for moved in ("file name box", "list"):
+        for wait in (0.0, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.12, 0.2, 0.35):
+            if not user32.IsWindow(dialog):
+                dialog = find()
+            if not w._same((system.folder(dialog) or ("",))[0], str(order)):
+                system.go_into(dialog, str(order))
+                time.sleep(0.4)
+            parts = w.Parts(dialog)
+            name = w.get_text(parts.file_edit)
+            rect = w._rect(parts.file_edit if moved == "file name box" else parts.items)
+            hand.to(((rect[0] + rect[2]) // 2, rect[3] - (10 if moved == "file name box" else 25)), 200)
+            box = {}
+            lines.clear()
+            began = time.monotonic()
+            worker = threading.Thread(target=lambda: box.update(went=system.go_into(dialog, str(order / "PDF"))))
+            worker.start()
+            time.sleep(wait)
+            hand.click(0.03)
+            worker.join(12)
+            alive = bool(user32.IsWindow(dialog))
+            kept = w.get_text(w.Parts(dialog).file_edit) if alive else None
+            verdict = f"[{moved}, {wait * 1000:.0f} ms] went {box.get('went')} by {system.last_route or None}"
+            if not alive:
+                time.sleep(0.4)
+                verdict += ", THE DIALOG CLOSED: " + (order.parent / check.ANSWERS).read_text(encoding="utf-8").splitlines()[-1][-60:]
+            elif kept != name:
+                verdict += f", THE NAME CHANGED: {kept!r}"
+            results.append(verdict)
+            if not alive or not box.get("went"):
+                results.append("    " + " | ".join(line.replace("save bar: ", "") for line in lines[-9:]))
+    say("\n".join(results))
+    other.kill()
+
+
 def broken(what) -> None:
     say(f"the probe itself: {what.exc_type.__name__}: {what.exc_value} (line {what.exc_traceback.tb_lineno})")
 
@@ -204,4 +298,4 @@ def broken(what) -> None:
 if __name__ == "__main__":
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     threading.excepthook = broken
-    {"button": button, "enter": enter}[sys.argv[1]]()
+    {"button": button, "enter": enter, "clicks": clicks}[sys.argv[1]]()

@@ -86,7 +86,8 @@ gdi32.GetDIBits.argtypes = (wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, winty
 gdi32.DeleteDC.argtypes = (wintypes.HDC,)
 ole32.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
 
-WM_GETTEXT, WM_SETTEXT, WM_COMMAND, WM_NEXTDLGCTL = 0x000D, 0x000C, 0x0111, 0x0028
+WM_GETTEXT, WM_SETTEXT, WM_NEXTDLGCTL = 0x000D, 0x000C, 0x0028
+WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 EM_GETSEL, EM_SETSEL = 0x00B0, 0x00B1
 VK_RETURN, VK_ESCAPE, VK_MENU, VK_CONTROL, VK_D, VK_L = 0x0D, 0x1B, 0x12, 0x11, 0x44, 0x4C
 MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, both Win keys
@@ -101,7 +102,6 @@ MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE = 0x1000, 0x2000, 0x8000, 0
 ADDRESS_WAYS = ("click", "Ctrl+L", "Alt+D")
 KEYUP, UNICODE = 0x0002, 0x0004  # SendInput: a key let go; a character rather than a key
 SMTO_ABORTIFHUNG = 0x0002
-IDOK = 1
 FILE_NAME_BOX = 1148  # cmb13: the file name box of a file dialog
 GWL_EXSTYLE = -20
 WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x00000008, 0x00000080, 0x08000000
@@ -246,7 +246,7 @@ class Parts:
 
     def __init__(self, dialog: int):
         self.dialog = dialog
-        self.address = self.band = self.view = self.file_edit = self.save_button = self.items = None
+        self.address = self.band = self.view = self.file_edit = self.items = None
         self.pane_tops: list[int] = []
         best_edit = 0
         for child in _children(dialog):
@@ -261,8 +261,6 @@ class Parts:
                 self.view = _rect(child)
             elif cls == "DirectUIHWND" and self.items is None and _class(user32.GetParent(child)) == "SHELLDLL_DefView":
                 self.items = child  # the list of files and folders
-            elif cls == "Button" and user32.GetDlgCtrlID(child) == IDOK and self.save_button is None:
-                self.save_button = child
             elif cls == "Edit":
                 score = self._file_name_score(child)
                 if score > best_edit:
@@ -497,42 +495,31 @@ class WindowsSaveDialogs:
         return False
 
     def go_into(self, hwnd: int, folder: str, timeout: float = 4.0) -> bool:
-        """Open ``folder`` in the dialog: through its address bar (the file name is not touched, and a
-        folder selected in the list does not matter), else put in the file name box and Enter, as 0.7.4
-        did (then the name typed before is put back)."""
-        parts = Parts(hwnd)
-        if parts.file_edit is None:
+        """Open ``folder`` in the dialog through its address bar: the file name is not touched, and a folder selected
+        in the list does not matter.
+
+        Never through the file name box and «Сохранить» or Enter, as it did up to 0.9.10 when the bar would not open
+        (the user had clicked somewhere else at that moment): the dialog does not always notice a path put in that
+        box, and saved the user's file under its old name, beside "PDF" instead of in it."""
+        self.last_route = ""
+        if Parts(hwnd).file_edit is None:
             log.info("save bar: no file name box in the dialog")
             return False
-        target = folder.rstrip("\\") + "\\"
-        self.last_route = ""
-        # Ctrl+Shift of the panel's own hotkey may still be held: keys sent now would be Ctrl+Shift+…
-        keys_free = self._keys_released()
+        # Ctrl+Shift of the panel's own hotkey may still be held: Enter now would be Ctrl+Shift+Enter
+        keys_free = self._keys_released(timeout)
         log.info("save bar: opening %s (keys let go: %s)", folder, keys_free)
-        if keys_free and parts.items is not None and self._through_address_bar(hwnd, parts.items, target):
-            if self._arrives(hwnd, folder, timeout):
-                self.last_route = f"address bar ({self.address_key})"
-                return True
-            self._leave_address_bar(hwnd)
-        typed = get_text(parts.file_edit)
-        log.info("save bar: not through the address bar: the file name box next")
-        # put there, not typed: typing would drop the box's own list of suggestions down.  (With a
-        # folder selected in the list of files, the dialog may open that folder instead.)
-        in_box = keys_free and self.give_keyboard(hwnd, parts.file_edit)
-        set_text(parts.file_edit, target)
-        if in_box and self._in_front(hwnd):
-            self._press([VK_RETURN])
-            self.last_route = "file name box"
-        elif parts.save_button is not None:
-            user32.PostMessageW(hwnd, WM_COMMAND, IDOK, parts.save_button)
-            self.last_route = "Save button"
-        arrived = self._arrives(hwnd, folder, timeout)
-        if user32.IsWindow(hwnd):
-            set_text(Parts(hwnd).file_edit or parts.file_edit, typed)
-        if not arrived:
-            log.warning("save bar: the dialog did not open %s (%s)", folder, self.last_route)
-            self.last_route += ": did not arrive"
-        return arrived
+        deadline, tries = time.monotonic() + timeout, 0
+        while keys_free and time.monotonic() < deadline and (items := Parts(hwnd).items) is not None:
+            tries += 1
+            if self._through_address_bar(hwnd, items, folder.rstrip("\\") + "\\"):
+                if self._arrives(hwnd, folder, timeout):
+                    self.last_route = f"address bar ({self.address_key}{f', try {tries}' if tries > 1 else ''})"
+                    return True
+                break                                    # it was told to and did not: no such folder, no rights
+            time.sleep(0.25)                             # the user is clicking there too: once more
+        self._leave_address_bar(hwnd)
+        log.warning("save bar: the dialog did not open %s (tries: %d)", folder, tries)
+        return False
 
     def _in_front(self, hwnd: int) -> bool:
         return int(user32.GetForegroundWindow() or 0) == hwnd
@@ -628,12 +615,30 @@ class WindowsSaveDialogs:
             self._leave_address_bar(hwnd)
             return False
         log.info("save bar: address bar: the folder is there, Enter")
+        self._key_in(edit, VK_RETURN)
+        for _ in range(20):
+            if self._address_edit(hwnd) != edit:
+                return True
+            time.sleep(0.03)
+        if not self._in_front(hwnd):
+            return False
+        log.info("save bar: address bar: it did nothing about that Enter: pressing the key")
         self._press([VK_RETURN])
         return True
 
+    @staticmethod
+    def _key_in(edit: int, vk: int) -> None:
+        """A key for that box alone.  One from the keyboard goes wherever the keyboard is by then: if the user has
+        just clicked in the file name box or in the list of files, Enter there saves the file and Esc closes the
+        dialog; a posted one does too.  Sent to the box itself, it does its work there or nothing at all."""
+        scan = user32.MapVirtualKeyW(vk, 0) << 16
+        send_message(edit, WM_KEYDOWN, vk, scan | 1)
+        send_message(edit, WM_KEYUP, vk, scan | 0xC0000001)
+
     def _leave_address_bar(self, hwnd: int) -> None:
-        if self._address_edit(hwnd) and self._in_front(hwnd):
-            self._press([VK_ESCAPE])  # only there: anywhere else Esc would close the dialog
+        edit = self._address_edit(hwnd)
+        if edit:
+            self._key_in(edit, VK_ESCAPE)
 
     def _arrives(self, hwnd: int, folder: str, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
