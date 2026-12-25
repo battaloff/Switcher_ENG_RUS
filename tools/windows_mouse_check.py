@@ -93,14 +93,18 @@ class Hand:
         steps = max(1, round(max(abs(point[0] - x0), abs(point[1] - y0)) / jump))
         for step in range(1, steps + 1):
             self.x, self.y = x0 + (point[0] - x0) * step // steps, y0 + (point[1] - y0) * step // steps
-            self.user32.mouse_event(MOVE | ABSOLUTE, self.x * 65536 // self.width + 1, self.y * 65536 // self.height + 1,
-                                    0, 0)
+            self._send(MOVE | ABSOLUTE)
             time.sleep(0.008)
 
-    def press(self) -> None:
+    def _send(self, what: int) -> None:
+        self.user32.mouse_event(what, self.x * 65536 // self.width + 1, self.y * 65536 // self.height + 1, 0, 0)
+
+    def press(self, at=None) -> None:
+        """``at``: the mouse jumps there and is pressed in one event, as a pen and remote control programs do."""
+        self.x, self.y = at or (self.x, self.y)
         self.pressed_on, self.last = self.under(), None
-        self.story("hand", f"PRESS at {self.x},{self.y} on {self.pressed_on}")
-        self.user32.mouse_event(DOWN, 0, 0, 0, 0)
+        self.story("hand", f"PRESS at {self.x},{self.y} on {self.pressed_on}{' in one jump' if at else ''}")
+        self._send(MOVE | ABSOLUTE | DOWN if at else DOWN)
 
     def release(self) -> None:
         on, now = self.under(), time.monotonic()
@@ -109,11 +113,15 @@ class Hand:
             self.last = SimpleNamespace(on=on, at=now, answered=False, may_be_lost=now - self.let_go < BLINK)
             self.clicks.append(self.last)
         self.let_go = now
-        self.user32.mouse_event(UP, 0, 0, 0, 0)
+        self._send(UP)
 
-    def click(self, held: float = 0.08) -> None:
-        self.press()
-        time.sleep(held)
+    def click(self, held: float = 0.08, at=None) -> None:
+        self.press(at)
+        for shift in (1, -1):                           # a hand is never quite still
+            time.sleep(held / 3)
+            self.x += shift
+            self._send(MOVE | ABSOLUTE)
+        time.sleep(held / 3)
         self.release()
 
 
@@ -124,7 +132,7 @@ def main() -> int:
     from switcher.savebar_ui import SaveBarPanel
 
     if LIBRARY:
-        for name, method in vars(ours.library).items():
+        for name, method in ours.library.items():
             setattr(ours.Button, name, method)
     ctk = ours.ctk
     order = Path(os.path.realpath(tempfile.mkdtemp(prefix="order-"))) / "ACME 4 pl"
@@ -479,6 +487,12 @@ def main() -> int:
         click_in_list()
         click("button 0", 0.03)
         answered("a quick one right after the list")
+        for name in ("button 1", "button 2"):
+            front()
+            click_in_list(0.05)
+            time.sleep(0.4)
+            hand.click(at=on(name))
+            answered("a tap: the mouse jumps there pressed")
         report("clicks on the panel")
         counts["clicks"], before[0] = len(hand.clicks), counts["by itself"]
 

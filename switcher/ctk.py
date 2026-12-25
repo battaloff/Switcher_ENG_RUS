@@ -8,9 +8,9 @@ begins at that moment: Tk remembers «pressed», never sees the end of it, and s
 ours the mouse comes over.  So the panel made a folder "PDF" by itself (the user, 25.12.2026: «даже если нечего не
 нажимаешь а просто проводишь мышкой»), and any button could go the same way, «Исправить в CRM» too.
 
-Here a button acts when the mouse was pressed on it and let go on it.  If the mouse comes over it with its button
-held, it was pressed elsewhere, and the press Tk then reports is made up; if the mouse comes back with its button
-up, the press before is over: it was let go where Tk did not see.
+What Tk says is not enough to tell a click: the mouse sliding over with its button held looks the same as a tap of
+a pen.  So Windows is asked: ``mouse`` hears the messages of Tk's own thread, which name the window each real press
+goes to, and a button acts only while the message that ends a press on it is being handled.
 
 Every module takes CustomTkinter from here (``from .ctk import ctk``), so that no button is made without this.
 tools/windows_mouse_check.py tries it on CI with a real mouse.
@@ -18,72 +18,94 @@ tools/windows_mouse_check.py tries it on CI with a real mouse.
 
 from __future__ import annotations
 
+import atexit
 import ctypes
+import logging
 import sys
-import time
-from types import SimpleNamespace
+from ctypes import wintypes
 
 import customtkinter as ctk
 
-HELD_FOR = 4.0        # seconds; a release later than that after the press is one Tk made up: it missed the real one
-VK_LBUTTON, BUTTON1 = 0x01, 0x100
+log = logging.getLogger(__name__)
+
+WH_MOUSE, HC_ACTION = 7, 0
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK = 0x0200, 0x0201, 0x0202, 0x0203
 
 Button = ctk.CTkButton
-library = SimpleNamespace(_draw=Button._draw, _on_enter=Button._on_enter, _on_release=Button._on_release)
-_user32 = ctypes.WinDLL("user32") if sys.platform == "win32" else None
+library = {"_draw": Button._draw, "_on_release": Button._on_release}
 
 
-def _held(event) -> bool:
-    """Is the mouse button down, as of the Windows message Tk is at?  (The event says only what Tk saw last.)"""
-    if _user32 is not None:
-        return bool(_user32.GetKeyState(VK_LBUTTON) & 0x8000)
-    return bool(event.state & BUTTON1)
+class Mouse:
+    """The left mouse button over our windows, as Windows tells it to Tk's thread."""
+
+    def __init__(self):
+        self.listens = sys.platform != "win32"       # elsewhere the events are real ones: nothing to listen to
+        self.hears = False
+        self.pressed = 0                             # the window it was pressed on, until it is let go
+        self.clicked = 0                             # … and then, while the message that let it go is being handled
+
+    def heard(self, message: int, window: int, captured: bool) -> None:
+        """A mouse message for one of our windows, just before Tk gets it.  ``captured``: Tk holds the mouse, as it
+        does from a press to its end."""
+        self.clicked = 0
+        if message in (WM_LBUTTONDOWN, WM_LBUTTONDBLCLK):
+            self.pressed = window
+        elif message == WM_LBUTTONUP:
+            self.pressed, self.clicked = 0, self.pressed
+        elif not captured:
+            self.pressed = 0                         # that press has ended, and not on a window of ours
+
+    def click_ends_on(self, windows: list[int]) -> bool:
+        clicked, self.clicked = self.clicked, 0
+        return not self.hears or clicked in windows
+
+    def listen(self) -> None:
+        """Called on Tk's thread, which the hook belongs to."""
+        self.listens = True
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        user32.SetWindowsHookExW.argtypes = (ctypes.c_int, procedure, wintypes.HINSTANCE, wintypes.DWORD)
+        user32.SetWindowsHookExW.restype = user32.GetCapture.restype = wintypes.HANDLE
+        user32.CallNextHookEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        user32.UnhookWindowsHookEx.argtypes = (wintypes.HANDLE,)
+
+        class Info(ctypes.Structure):                # MOUSEHOOKSTRUCT
+            _fields_ = (("at", wintypes.POINT), ("window", wintypes.HWND), ("part", wintypes.UINT),
+                        ("extra", ctypes.c_size_t))
+
+        def hook(code, message, info):
+            if code == HC_ACTION:
+                self.heard(message, ctypes.cast(info, ctypes.POINTER(Info)).contents.window or 0,
+                           bool(user32.GetCapture()))
+            return user32.CallNextHookEx(None, code, message, info)
+
+        self._hook = procedure(hook)                 # kept: Windows calls it as long as the thread lives
+        handle = user32.SetWindowsHookExW(WH_MOUSE, self._hook, None, ctypes.WinDLL("kernel32").GetCurrentThreadId())
+        if handle:
+            self.hears = True
+            atexit.register(user32.UnhookWindowsHookEx, handle)
+        else:
+            log.error("no mouse hook (error %d): buttons go by what Tk says", ctypes.get_last_error())
 
 
-def _parts(button: Button) -> list:
-    """The windows a button is made of; the caption and the picture come and go with configure()."""
-    return [part for part in (button._canvas, button._text_label, button._image_label) if part is not None]
-
-
-def forget_press(button: Button) -> None:
-    """The button went out of sight: whatever is «released» on it next was not pressed on it."""
-    button.switcher_pressed, button.switcher_came_held = None, False
+mouse = Mouse()
 
 
 def _draw(self, *args, **kwargs) -> None:
-    library._draw(self, *args, **kwargs)
-    for part in _parts(self):
-        if not hasattr(part, "switcher_presses"):
-            part.switcher_presses = True
-            part.bind("<ButtonPress-1>", lambda _event: _on_press(self), add="+")
-
-
-def _on_enter(self, event=None) -> None:
-    if event is not None:                                # None: the library itself, after the blink of a click
-        held = _held(event)
-        if not held:
-            self.switcher_pressed = None
-        self.switcher_came_held = held and self.switcher_pressed is None
-    library._on_enter(self, event)
-
-
-def _on_press(button: Button) -> None:
-    if button.switcher_came_held:
-        button.switcher_came_held = False
-    else:
-        button.switcher_pressed = time.monotonic()
+    if not mouse.listens:
+        mouse.listen()
+    library["_draw"](self, *args, **kwargs)
 
 
 def _on_release(self, event=None) -> None:
-    pressed = self.switcher_pressed
-    forget_press(self)
-    if pressed is None or time.monotonic() - pressed > HELD_FOR:
+    parts = [part for part in (self._canvas, self._text_label, self._image_label) if part is not None]
+    if not mouse.click_ends_on([part.winfo_id() for part in parts]):
         return
     if not self._mouse_inside and not self._click_animation_running and event is not None:
         # pressed on the button's edge and let go on its caption: to the library the mouse has left the button
-        self._mouse_inside = self.winfo_containing(event.x_root, event.y_root) in _parts(self)
-    library._on_release(self, event)
+        self._mouse_inside = self.winfo_containing(event.x_root, event.y_root) in parts
+    library["_on_release"](self, event)
 
 
-Button.switcher_pressed, Button.switcher_came_held = None, False
-Button._draw, Button._on_enter, Button._on_release = _draw, _on_enter, _on_release
+Button._draw, Button._on_release = _draw, _on_release

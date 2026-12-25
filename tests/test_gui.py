@@ -602,119 +602,150 @@ def bar():
 
 # --- a button answers a click on it, not the mouse passing over it ----------------------------------------------
 
-class Mouse:
-    """What Tk says to a button; ``down`` is whether the mouse button is really held when the mouse comes over it."""
+class Hand:
+    """A mouse over a button on Windows: the messages of Windows, and what Tk makes of them (or up)."""
 
-    def __init__(self, button):
-        self.button, self.down = button, False
+    def __init__(self, button, monkeypatch):
+        from switcher import ctk
 
-    def __call__(self, *events, part=None, x=5, y=5):
+        self.button, self.ctk, self.captured = button, ctk, False
+        monkeypatch.setattr(ctk, "mouse", ctk.Mouse())
+        ctk.mouse.listens = ctk.mouse.hears = True
+
+    def tk(self, *events, part=None, x=5, y=5):
         for event in events:
             (part or self.button._text_label or self.button._canvas).event_generate(f"<{event}>", x=x, y=y)
-        ROOT.update()
 
-    def click(self, **where):
+    def windows(self, message, part=None):
+        self.ctk.mouse.heard(message, (part or self.button._text_label or self.button._canvas).winfo_id(), self.captured)
+
+    def move(self, *tk, **where):
+        """A move over the button, and all that Tk says on it."""
+        self.windows(self.ctk.WM_MOUSEMOVE)
+        self.tk(*tk, **where)
+
+    def press(self, part=None):
+        self.windows(self.ctk.WM_LBUTTONDOWN, part)
+        self.tk("ButtonPress-1", part=part)
+        self.captured = True
+
+    def release(self, part=None, **where):
+        self.windows(self.ctk.WM_LBUTTONUP, part)
+        self.tk("ButtonRelease-1", part=part, **where)
+        self.captured = False
+
+    def click(self, part=None):
+        self.press(part)
+        self.release(part)
         time.sleep(0.12)                                     # the library blinks the button for 0.1 s after a click
-        self("ButtonPress-1", "ButtonRelease-1", **where)
+        ROOT.update()
 
 
 @pytest.fixture
-def mouse(monkeypatch):
-    from switcher import ctk
-
+def hand(monkeypatch):
     top = gui.ctk.CTkToplevel(ROOT)
-    pressed = []
-    button = gui.ctk.CTkButton(top, text="Исправить в CRM", command=lambda: pressed.append(1))
+    top.attributes("-topmost", True)                         # nothing over it: Tk asks which window is at a point
+    acted = []
+    button = gui.ctk.CTkButton(top, text="Исправить в CRM", command=lambda: acted.append(1))
     button.pack()
     ROOT.update()
-    hand = Mouse(button)
-    hand.pressed = pressed
-    monkeypatch.setattr(ctk, "_held", lambda _event: hand.down)
+    hand = Hand(button, monkeypatch)
+    hand.acted = acted
     yield hand
     top.destroy()
     ROOT.update()
 
 
-def test_a_button_does_not_act_when_the_mouse_only_passes_over_it(mouse):
-    # «Почему иногда программа создаёт сама папку pdf? … просто проводишь мышкой»: Tk says «released» to the button
-    # the mouse comes over when it has missed the end of a click somewhere else
-    mouse("Enter", "ButtonRelease-1", "Leave", "Enter", "ButtonRelease-1")
-    assert mouse.pressed == []
-    mouse("ButtonPress-1", "ButtonRelease-1")
-    assert mouse.pressed == [1]
-    time.sleep(0.12)
-    mouse("ButtonRelease-1")                                 # and not once more
-    assert mouse.pressed == [1]
+def test_a_button_does_not_act_when_the_mouse_only_passes_over_it(hand):
+    hand.move("Enter", "ButtonRelease-1", "Leave")           # Tk has missed the end of a click somewhere else
+    hand.move("Enter", "ButtonRelease-1")
+    assert hand.acted == []
+    hand.click()
+    assert hand.acted == [1]
+    hand.tk("ButtonRelease-1")                               # a timer of Tk's, no message: not once more
+    hand.move("ButtonRelease-1")
+    assert hand.acted == [1]
 
 
-def test_a_button_does_not_act_when_the_mouse_was_pressed_elsewhere(mouse):
-    mouse.down = True
-    mouse("Enter", "ButtonPress-1", "ButtonRelease-1")       # Tk makes the press up: the mouse came with it
-    assert mouse.pressed == []
-    mouse.click()                                            # the mouse is still there; this one is real
-    assert mouse.pressed == [1]
-    mouse("Leave", "Enter", "ButtonRelease-1")               # Tk had seen that press before
-    assert mouse.pressed == [1]
-    mouse.click()
-    assert mouse.pressed == [1, 1]
+def test_a_button_does_not_act_when_the_mouse_was_pressed_elsewhere(hand):
+    hand.move("Enter", "ButtonPress-1")                      # the mouse slid on it; the press is made up
+    hand.captured = True
+    hand.move()
+    hand.release()
+    assert hand.acted == []
+    hand.click()                                             # the mouse is still there; this one is real
+    assert hand.acted == [1]
+    hand.press(part=hand.button.master)                      # pressed on our window beside the button, slid on it
+    hand.release()
+    assert hand.acted == [1]
 
 
-def test_a_button_does_not_act_when_the_mouse_was_let_go_elsewhere(mouse):
-    mouse("Enter", "ButtonPress-1", "Leave")
-    mouse("ButtonRelease-1", x=500, y=300)
-    mouse("Enter", "ButtonRelease-1")
-    assert mouse.pressed == []
-    mouse("ButtonPress-1", "Leave", "Enter", "ButtonRelease-1")          # Tk did not see where it was let go
-    assert mouse.pressed == []
-    mouse("ButtonPress-1", "Leave")
-    mouse.down = True
-    mouse("Enter", "ButtonRelease-1")                        # slid off and back without letting go: a click
-    assert mouse.pressed == [1]
+def test_a_button_does_not_act_when_the_mouse_was_let_go_elsewhere(hand):
+    hand.move("Enter")
+    hand.press()
+    hand.tk("Leave")
+    hand.release(x=500, y=300)                               # Tk holds the mouse: it sees that
+    assert hand.acted == []
+    hand.move("Enter")
+    hand.press()
+    hand.captured = False                                    # another window took the mouse: Tk does not
+    hand.move("Leave", "Enter", "ButtonRelease-1")
+    assert hand.acted == []
+    hand.move("ButtonPress-1")                               # pressed elsewhere once more, slid on
+    hand.release()
+    assert hand.acted == []
 
 
-def test_a_release_long_after_the_press_is_not_a_click(mouse, monkeypatch):
-    from switcher import ctk
+def test_a_click_that_slides_off_the_button_and_back_is_a_click(hand):
+    hand.move("Enter")
+    hand.press()
+    hand.move("Leave")
+    hand.move("Enter")
+    hand.release()
+    assert hand.acted == [1]
 
-    mouse("Enter", "ButtonPress-1")
-    monkeypatch.setattr(ctk, "HELD_FOR", 0.05)
-    time.sleep(0.1)
-    mouse("ButtonRelease-1")
-    assert mouse.pressed == []
+
+def test_a_tap_of_a_pen_is_a_click(hand):
+    # the mouse jumps to the button already pressed: Tk says «pressed» on the move, before Windows tells of the press
+    hand.move("Enter", "ButtonPress-1")
+    hand.captured = True
+    hand.windows(hand.ctk.WM_LBUTTONDOWN)
+    hand.release()
+    assert hand.acted == [1]
 
 
-def test_every_part_of_a_button_takes_a_click(mouse):
-    button = mouse.button
-    mouse("Enter", part=button._canvas)                      # its edge
-    mouse.click(part=button._canvas)
+def test_every_part_of_a_button_takes_a_click(hand):
+    button = hand.button
+    hand.move("Enter", part=button._canvas)                  # its edge
+    hand.click(part=button._canvas)
     button.configure(text="")
     button.configure(text="Другая надпись")                  # the library makes the caption anew
     ROOT.update()
-    mouse("Enter")
-    mouse.click()
-    assert mouse.pressed == [1, 1]
-    middle = {"x": button.winfo_width() // 2, "y": button.winfo_height() // 2}
-    mouse("Leave", "Enter", "ButtonPress-1", "Leave", part=button._canvas)
-    mouse("ButtonRelease-1", part=button._canvas, **middle)  # pressed on the edge, let go on the caption
-    assert mouse.pressed == [1, 1, 1]
+    hand.move("Enter")
+    hand.click()
+    assert hand.acted == [1, 1]
+    hand.move("Leave", "Enter", part=button._canvas)
+    hand.press(button._canvas)
+    hand.move("Leave", part=button._canvas)                  # pressed on the edge, let go on the caption
+    hand.release(button._canvas, x=button.winfo_width() // 2, y=button.winfo_height() // 2)
+    assert hand.acted == [1, 1, 1]
     button.configure(state="disabled")
-    mouse.click()
-    assert mouse.pressed == [1, 1, 1]
+    hand.click()
+    assert hand.acted == [1, 1, 1]
 
 
-def test_the_panel_went_from_under_a_pressed_mouse(bar, monkeypatch):
+def test_the_panel_makes_no_folder_when_the_mouse_only_passes_over_it(bar, monkeypatch):
+    # «Почему иногда программа создаёт сама папку pdf? даже если нечего не нажимаешь а просто проводишь мышкой»
     ran = []
     monkeypatch.setattr(bar, "_start", lambda index, dialog: ran.append((index, dialog)))
     bar.dialogs.front = 77
     bar.update()
-    mouse = Mouse(bar.window.winfo_children()[0])
-    mouse("Enter", "ButtonPress-1")
-    bar.dialogs.front = 5                                    # the dialog is closed; the release is not ours to see
-    bar.update()
-    bar.dialogs.front = 77
-    bar.update()
-    mouse("ButtonRelease-1")
+    for button in bar.window.winfo_children():
+        Hand(button, monkeypatch).move("Enter", "ButtonRelease-1", "Leave")
     assert ran == []
-    mouse.click()
+    first = Hand(bar.window.winfo_children()[0], monkeypatch)
+    first.move("Enter")
+    first.click()
     assert ran == [(0, 77)]
 
 
@@ -723,6 +754,14 @@ def test_no_window_is_made_past_the_buttons_that_wait_for_a_click():
 
     sources = Path(gui.__file__).parent.rglob("*.py")
     assert [p.name for p in sources if "import customtkinter" in p.read_text(encoding="utf-8")] == ["ctk.py"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_windows_tells_the_buttons_of_real_clicks():
+    from switcher import ctk
+
+    gui.ctk.CTkButton(ROOT, text="x").destroy()
+    assert ctk.mouse.hears
 
 
 def test_the_panel_shows_on_a_save_dialog_only(bar):

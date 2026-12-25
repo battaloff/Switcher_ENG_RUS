@@ -37,7 +37,8 @@ of the tuning, README «Точность» and the CHANGELOG:
 - `tools/evaluate_spelling.py` — typo autocorrect (`--sweep`).
 
 Windows-only end-to-end checks run on CI: `tools/windows_smoke.py` (real typing into Notepad,
-Save As, snippets, AutoHotkey, recovery after lock/sleep), `tools/windows_update_smoke.py`,
+Save As, snippets, AutoHotkey, recovery after lock/sleep), `tools/windows_mouse_check.py` (a real mouse on the
+«Сохранить как» panel and a window like F9's; `--library` shows the fault it is for), `tools/windows_update_smoke.py`,
 `packaging/windows/check_install.ps1`; build with `python packaging/windows/build.py`.
 
 ## Releasing (automatic)
@@ -120,13 +121,15 @@ user's Run key and Startup folder. `win_events.py` watches for Save As/Export di
 (`platform/dialogs.py`: by title or by the Save button) to switch to English and to allow snippets
 there; slow dialogs are re-checked.
 
-**GUI and app shell.** `gui_main.py` is the entry point of `Switcher.exe` (single instance,
-logging to `%APPDATA%\Switcher\switcher.log`, `--selftest` used by the build). Tk runs on the main
-thread (`gui.Ui`); other threads must hand UI work over with `Ui.call(fn)` or a value polled from
-the Tk thread — never call Tk from another thread. `tray.py` (pystray) menus are rebuilt with
-`update_menu()` when state changes. Settings live in `config.py` (dataclasses ↔ `config.json`;
-unknown keys ignored, new fields get defaults; `_migrate` for real changes). `updater.py` reads
-`releases.json` from GitHub Releases and reinstalls silently (update or rollback).
+**GUI and app shell.** `gui_main.py` is the entry point of `Switcher.exe` (single instance, logging to
+`%APPDATA%\Switcher\switcher.log`, `--selftest` used by the build). Tk runs on the main thread (`gui.Ui`); other
+threads must hand UI work over with `Ui.call(fn)` or a value polled from the Tk thread — never call Tk from another
+thread. CustomTkinter comes from `switcher/ctk.py` (`from .ctk import ctk`, a test forbids importing it directly):
+its buttons act on a mouse release, and Tk for Windows makes releases up (its docstring tells how), so they acted
+when the mouse only passed over them — the panel made a "PDF" folder by itself; there a button acts only when
+pressed and let go on it. `tray.py` (pystray) menus are rebuilt with `update_menu()` when state changes. Settings
+live in `config.py` (dataclasses ↔ `config.json`; unknown keys ignored, new fields get defaults; `_migrate` for real
+changes). `updater.py` reads `releases.json` from GitHub Releases and reinstalls silently (update or rollback).
 
 **AutoHotkey.** `ahk.py` (`AhkManager`) lists configured + running scripts (found by their hidden
 `AutoHotkey` windows, paths compared via `realpath` because of 8.3 short names), starts them like a
