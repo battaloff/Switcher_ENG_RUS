@@ -177,11 +177,13 @@ def selftest(report: str | None = None) -> int:
         return f"корневых сертификатов: {certificates}, установка возможна: {updater.can_install()}"
 
     def gui():
+        from .ctk import mouse
         from .gui import Ui
 
         ui = Ui(state["app"])
         ui.open_settings(welcome=True)
         ui.root.update()
+        assert mouse.hears or sys.platform != "win32", "no mouse hook: the buttons may act by themselves"
         for tab in ("main", "keys", "snippets", "savebar", "crm", "docker", "ahk", "ahk_keys", "ai", "rules",
                     "stats", "updates"):
             ui.window.show(tab)

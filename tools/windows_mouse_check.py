@@ -172,7 +172,7 @@ def main() -> int:
     hand, jobs, done = Hand(story), queue.Queue(), threading.Event()
     handles: dict[str, int] = {}                        # a button's name → its handle
     wrong: list[str] = []
-    counts = {"clicks": 0, "by itself": 0, "lost": 0}
+    counts = {"clicks": 0, "by itself": 0, "lost": 0, "jumps": 0}
 
     # -- Tk's side: what the buttons do, what Tk says ------------------------------------------------------------
 
@@ -200,9 +200,15 @@ def main() -> int:
             story("panel", f"hides (front {system.foreground():#x})")
         hid(hwnd)
 
+    been_inside: set[int] = set()                       # the dialogs the panel has stood in
+
     def watched_show(hwnd, x, y):
         if hwnd == panel.hwnd:
             story("panel", f"shows at {x},{y} {panel.where}")
+            if panel.where == "inside":
+                been_inside.add(panel.dialog)
+            elif panel.dialog in been_inside:           # there is room for it: the dialogs here are wide
+                counts["jumps"] += 1
         showed(hwnd, x, y)
 
     panel._start, system.hide, system.show = watched_start, watched_hide, watched_show
@@ -624,7 +630,7 @@ def main() -> int:
                 time.sleep(0.4)
                 front()
         results.append(f"{count} deeds, {clicks} clicks, {lost} lost, {counts['by itself'] - before[0]} by itself, "
-                       f"{closed} dialogs closed")
+                       f"{closed} dialogs closed, the panel jumped out of the dialog {counts['jumps']} times")
         counts["clicks"] += clicks
         counts["lost"] += lost
         if lost > 1 + clicks // 5:
