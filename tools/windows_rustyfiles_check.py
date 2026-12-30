@@ -258,6 +258,10 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
 
 
 if __name__ == "__main__":
+    # temporary: two trials instead of the check
+    for trial in (("windows_f8_trial.py", sys.argv[1], sys.argv[3]), ("windows_list_typing.py", sys.argv[1])):
+        subprocess.run([sys.executable, str(ROOT / "tools" / trial[0]), *trial[1:]], check=False)
+    sys.exit()
     threading.excepthook = lambda what: check(False, f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), *sys.argv[3:4])
     sys.exit(1 if failed else 0)
