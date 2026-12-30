@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+from . import listsearch
 from .config import Config
 from .engine import Context, Decision, Engine, decide_prefix
 from .layouts import (EN, RU, Keyboard, Stroke, canonical_keys, fix_two_capitals, harmonize_case, letter_lang,
@@ -61,6 +62,7 @@ class Backend(Protocol):
     def restore_clipboard(self) -> None: ...
     def paste_text(self, text: str) -> None: ...
     def notify(self, message: str) -> None: ...
+    # optional: in_a_list() -> bool, find_in_list(typed, meant, still) -> str, in_save_dialog() -> bool
 
 
 @dataclass
@@ -120,6 +122,9 @@ class Controller:
         self.manual_target: tuple[Token, str, tuple[str, str] | None, float] | None = None
         self.early_rejected: tuple[str, str] | None = None  # (keys, lang) of an early switch erased by the user
         self._expansion: tuple[str, str] | None = None  # (typed, written) of the last snippet, for undo
+        self._listed: listsearch.Name | None = None  # a name being typed into a list of files
+        self._looking = False  # the backend is looking for it there
+        self._later: Callable[[float, Callable[[], None]], None] = self._thread_later
         self._typed_at = float("-inf")  # the last character, delimiter or backspace
         self._selection_unsure = False  # the selection fix made a bold guess
         self._selection_memo: tuple[str, float] | None = None  # selection left as is: a second press swaps it
@@ -261,6 +266,7 @@ class Controller:
         self.manual_target = None
         self.early_rejected = None
         self._expansion = None
+        self._listed = None
         self._generation += 1
 
     # -- typing --------------------------------------------------------------
@@ -290,6 +296,11 @@ class Controller:
         letter = letter_lang(char)
         if letter:
             self.layout = letter
+        if self.cur is None and self._in_a_list():
+            self._typed_in_list(stroke, letter or lang)
+            return
+        if self._listed is not None:
+            self._listed_goes_on()
         if self.cur is None:
             self.cur = Token([], [], lang)
             if self.erased_prefix and self.erased_prefix[1] != lang:
@@ -312,6 +323,74 @@ class Controller:
             return
         if letter:
             self._maybe_switch_early()
+
+    # -- a name typed into a list of files (Explorer, RustyFiles; see listsearch.py) -----------------
+
+    def _in_a_list(self) -> bool:
+        """The keyboard is in a list or a tree: letters look for a name there, and our Backspace would go back a folder."""
+        check = getattr(self.backend, "in_a_list", None)
+        try:
+            return bool(check and check())
+        except Exception:
+            log.exception("could not tell whether a list has the keyboard")
+            return False
+
+    def _typed_in_list(self, key: Stroke | None, lang: str) -> None:
+        """A letter (None: a space) typed there.  Nothing is erased and nothing is learned."""
+        name = self._listed
+        if name is None or name.is_over(self._now):
+            self.reset("list")
+            if key is None:
+                return  # a space of its own: it selects, or shows the file
+            name = self._listed = listsearch.Name(lang)
+        name.keys.append(key)
+        name.at = self._now
+        if self.enabled and self.config.auto_switch and not self._excluded():
+            self._look_in_list()
+
+    def _listed_goes_on(self) -> None:
+        """The letters typed into a list went on into a text (a search box that took the first one): a word like any."""
+        name, self._listed = self._listed, None
+        if self.cur is None and not name.is_over(self._now) and None not in name.keys:
+            text = name.text(self.keyboard, name.lang)
+            self.cur = Token(list(name.keys), list(text), name.lang, has_letters=letter_lang(text[0]) is not None)
+
+    def _look_in_list(self) -> None:
+        find = getattr(self.backend, "find_in_list", None)
+        if find is None or self._looking:
+            return  # (the answer looks again if more letters came meanwhile)
+        self._looking = True
+        name, count = self._listed, len(self._listed.keys)
+        typed, meant = (name.text(self.keyboard, lang) for lang in (name.lang, other(name.lang)))
+        self._run_async(lambda: find(typed, meant, lambda: self._listed is name),
+                        lambda found: self.post(lambda: self._looked_in_list(name, count, found)))
+
+    def _looked_in_list(self, name: listsearch.Name, count: int, found: object) -> None:
+        """``found``: "selected" — the list is on it; "retype" — it is there, but has to be typed again; "unread" —
+        the names can't be read, so the letters themselves must tell; anything else — nothing to do."""
+        self._looking = False
+        if self._listed is not name:
+            if self._listed is not None:
+                self._look_in_list()  # another name was begun meanwhile
+            return
+        if found == "unread":
+            letters = [key for key in name.keys if key is not None]
+            name.other = name.other or decide_prefix(self.engine, letters, name.lang, Context(app=self.app)).switch
+            found = "retype" if name.other else ""
+        target = other(name.lang)
+        if found in ("selected", "retype") and len(set(name.keys)) > 1 and self.layout != target:
+            log.info("%r in a list of %s: meant %r (%s)", name.text(self.keyboard, name.lang), self.app or "?",
+                     name.text(self.keyboard, target), found)
+            self._switch_layout(target)  # (not for one letter: it only goes from name to name)
+        if len(name.keys) > count:
+            self._look_in_list()
+        elif found == "retype":
+            self._later(listsearch.FORGOTTEN, lambda: self.post(lambda: self._retype_in_list(name, count)))
+
+    def _retype_in_list(self, name: listsearch.Name, count: int) -> None:
+        if self._listed is name and len(name.keys) == count and self._in_a_list():
+            self._listed = None
+            self.backend.type_text(name.text(self.keyboard, other(name.lang)))
 
     # -- completing the user's snippets ("015" → "015-510-400_4_") ---------------
 
@@ -447,6 +526,11 @@ class Controller:
         self._generation += 1
         self._expansion = None
         ch = DELIMITERS[key]
+        if self._listed is not None:
+            if key == "space" and not self._listed.is_over(self._now) and self._in_a_list():
+                self._typed_in_list(None, self._listed.lang)  # "привет мир": a part of the name
+                return
+            self._listed = None
         if self.cur and self.cur.strokes and self._expand_snippet(ch):
             return
         if self.cur and self.cur.strokes:
@@ -940,6 +1024,10 @@ class Controller:
     def convert_last(self) -> None:
         """Undo our last change, or convert the word the user is on / just finished."""
         now = self._now
+        if self._listed is not None:  # typed into a list of files: no word to convert, only the layout is wrong
+            self._switch_layout(other(self.layout or self._listed.lang))
+            self._listed = None
+            return
         if self._expansion is not None and self.cur is None:
             typed, written = self._expansion  # the snippet was not wanted: back to what was typed
             self._expansion = None
@@ -1316,6 +1404,12 @@ class Controller:
             done(result)
 
         threading.Thread(target=runner, daemon=True).start()
+
+    @staticmethod
+    def _thread_later(seconds: float, work: Callable[[], None]) -> None:
+        timer = threading.Timer(seconds, work)
+        timer.daemon = True
+        timer.start()
 
 
 # Spelt with two capitals on purpose, and common enough to be in the dictionary.

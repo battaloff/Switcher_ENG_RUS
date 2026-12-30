@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from ctypes import wintypes
 
 from ..layouts import EN, RU, Stroke
@@ -430,6 +431,16 @@ class WindowsBackend(BaseBackend):
 
         hwnd = user32.GetForegroundWindow()
         return bool(hwnd) and looks_like_save(hwnd) and has_file_browser(hwnd)
+
+    def in_a_list(self) -> bool:
+        from .win_lists import has_keyboard
+
+        return has_keyboard()
+
+    def find_in_list(self, typed: str, meant: str, still: Callable[[], bool]) -> str:
+        from .win_lists import find
+
+        return find(typed, meant, still)
 
     SAVE_DIALOG_RECHECKS = 3  # a dialog still setting itself up may miss the first requests
 

@@ -59,3 +59,13 @@ def test_long_paths_come_without_their_prefix():
     text = answer((900, 0, [tab("\\\\?\\UNC\\srv\\f\\заказ     4 pl")]), (901, 0, [tab("\\\\?\\D:\\заказ     4 pl")]))
     assert rustyfiles.selected(text, 900) == ["\\\\srv\\f\\заказ     4 pl"]
     assert rustyfiles.selected(text, 901) == ["D:\\заказ     4 pl"]
+
+
+def test_the_folder_shown_in_a_window():
+    text = answer((900, 1, [tab(), tab(path="D:\\заказы")]), (901, 0, [tab(kind="settings", path=None)]),
+                  (902, 0, [tab(kind="search", path="D:\\заказы")]), (903, 0, [tab(path="\\\\?\\UNC\\srv\\f\\вывод")]))
+    assert rustyfiles.folder(text, 900) == "D:\\заказы"
+    assert rustyfiles.folder(text, 903) == "\\\\srv\\f\\вывод"
+    assert [rustyfiles.folder(text, hwnd) for hwnd in (901, 902, 999)] == [None, None, None]
+    with pytest.raises(rustyfiles.SwitchedOff):
+        rustyfiles.folder('{"version":1,"enabled":false}', 900)

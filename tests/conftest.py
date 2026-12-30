@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from switcher import listsearch
 from switcher.config import Config
 from switcher.controller import Controller, KeyEvent
 from switcher.engine import Engine
@@ -578,13 +579,65 @@ class FakeScreen:
         self.os_knows_mods = True  # like Windows; False: like an OS that cannot tell
         self.save_dialog = False  # a "Save As" / "Export" dialog is in front
         self.controller: Controller | None = None
+        # a list of files has the keyboard, not a text (None): letters typed there look for a name, as in Explorer
+        self.files: list[str] | None = None
+        self.on = -1              # the name the list is on
+        self.went_back = 0        # Backspace there is «Назад»
+        self.reads_names = True   # False: a file dialog, a list of another program
+        self.puts_on = True       # False: RustyFiles can't be put on a name from outside
+        self._sought, self._sought_at = "", 0.0
+        self._timers: list[tuple[float, object]] = []
 
     # -- Backend API -------------------------------------------------------
     def backspace(self, count):
+        if self.files is not None:
+            self.went_back += count
+            return
         self.text = self.text[: max(0, len(self.text) - count)]
 
     def type_text(self, text):
+        if self.files is not None:
+            for char in text:
+                self._seek(char)
+            return
         self.text += text
+
+    def in_a_list(self):
+        return self.files is not None
+
+    def find_in_list(self, typed, meant, still):
+        if not self.reads_names:
+            return "unread"
+        number = listsearch.meant(self.files, typed, meant, self.on)
+        if number is None or not still():
+            return ""
+        if not self.puts_on:
+            return "retype"
+        self.on = number
+        return "selected"
+
+    def later(self, seconds, work):
+        self._timers.append((self.clock + seconds, work))
+
+    def wait(self, seconds):
+        """Time goes by; what was put off is done."""
+        self.clock += seconds
+        due = [timer for timer in self._timers if timer[0] <= self.clock]
+        self._timers = [timer for timer in self._timers if timer not in due]
+        for _, work in due:
+            work()
+
+    def _seek(self, char):
+        """The program's own search by typing: letters without a pause make one name."""
+        if self.clock - self._sought_at > 0.9:
+            self._sought = ""
+        self._sought, self._sought_at = self._sought + char.casefold(), self.clock
+        first = max(self.on + (len(self._sought) == 1), 0)
+        for step in range(len(self.files)):
+            number = (first + step) % len(self.files)
+            if self.files[number].casefold().startswith(self._sought):
+                self.on = number
+                return
 
     def set_layout(self, lang):
         self.layout = lang
@@ -616,7 +669,7 @@ class FakeScreen:
 
     # -- the user ------------------------------------------------------------
     def _event(self, kind, key, **kw):
-        self.clock += 0.12
+        self.wait(0.12)
         if key in ("shift", "ctrl", "alt", "cmd"):
             (self.held.add if kind == "press" else self.held.discard)(key)
         if self.os_knows_mods:
@@ -632,7 +685,10 @@ class FakeScreen:
         char = self.kb.layouts[self.layout].char(stroke)
         if self.caps and char.isalpha():
             char = char.swapcase()
-        self.text += char
+        if self.files is not None:
+            self._seek(char)
+        else:
+            self.text += char
         self._event("press", "char", char=char)
 
     def keys(self, physical: str):
@@ -661,16 +717,20 @@ class FakeScreen:
                 self.press(stroke)
 
     def space(self):
-        self.text += " "
+        if self.files is not None:
+            self._seek(" ")
+        else:
+            self.text += " "
         self._event("press", "space")
 
     def enter(self):
-        self.text += "\n"
+        if self.files is None:
+            self.text += "\n"
         self._event("press", "enter")
 
     def backspace_key(self, times: int = 1):
         for _ in range(times):
-            self.text = self.text[:-1]
+            self.backspace(1)
             self._event("press", "backspace")
 
     def double_shift(self):
@@ -715,6 +775,7 @@ def make_screen(models, keyboard, profile):
         controller = Controller(screen, engine, learner, config, keyboard, ai=ai,
                                 run_async=_run_now)
         screen.controller = controller
+        controller._later = screen.later
         return screen
 
     return factory

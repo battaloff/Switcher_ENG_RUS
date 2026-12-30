@@ -1,4 +1,5 @@
-"""Windows Explorer: what is selected on the open tab of an Explorer window («Внести в CRM», F9).
+"""Windows Explorer: what is selected on the open tab of an Explorer window («Внести в CRM», F9), and putting it on a
+name typed in the other layout (listsearch.py).
 
 The shell's own objects, called through their vtables with ctypes (no pywin32): ShellWindows lists
 the Explorer windows; each one's top-level browser (IShellBrowser) tells its tab's window and gives
@@ -12,7 +13,10 @@ from __future__ import annotations
 import ctypes
 import logging
 import uuid
+from collections.abc import Callable
 from ctypes import wintypes
+
+from .. import listsearch
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +49,9 @@ COINIT_APARTMENTTHREADED = 0x2
 CLSCTX_ALL = 0x17
 GA_ROOT = 2
 VT_I4 = 3
-SVGIO_SELECTION = 0x1
-SIGDN_FILESYSPATH = 0x80058000
+SVGIO_SELECTION, SVGIO_ALLVIEW, SVGIO_FLAG_VIEWORDER = 0x1, 0x2, 0x80000000
+SVSI_SELECT_ONLY = 0x1 | 0x4 | 0x8 | 0x10        # selected, nothing else is, scrolled to, the keyboard's item
+SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY = 0x80058000, 0
 INVALID_ATTRIBUTES = 0xFFFFFFFF
 FILE_ATTRIBUTE_DIRECTORY = 0x10
 
@@ -111,44 +116,66 @@ def _browser_of(window: int) -> int | None:
         _release(provider)
 
 
-def _selection(browser: int) -> list[str]:
+def _on_view(browser: int, work: Callable[[int], object], failed: object) -> object:
+    """``work(IFolderView)`` of a browser's view."""
     view = ctypes.c_void_p()
     if _call(browser, 15, ctypes.byref(view), argtypes=(ctypes.POINTER(ctypes.c_void_p),)) < 0 or not view.value:
-        return []
-    folder_view = items = None
+        return failed
+    folder_view = None
     try:
         folder_view = _query(view.value, IID_IFolderView)
-        if not folder_view:
-            return []
-        out = ctypes.c_void_p()
-        hr = _call(folder_view, 8, SVGIO_SELECTION, IID_IShellItemArray, ctypes.byref(out),
-                   argtypes=(wintypes.UINT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)))
-        if hr < 0 or not out.value:
-            return []                                          # nothing selected
-        items = out.value
+        return work(folder_view) if folder_view else failed
+    finally:
+        _release(folder_view)
+        _release(view.value)
+
+
+def _items(folder_view: int, which: int, name_kind: int) -> list[str]:
+    """Names of the view's items; "" for one without such a name (a library, «Этот компьютер»… have no path)."""
+    out = ctypes.c_void_p()
+    hr = _call(folder_view, 8, which, IID_IShellItemArray, ctypes.byref(out),
+               argtypes=(wintypes.UINT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)))
+    if hr < 0 or not out.value:
+        return []                                              # there are none
+    items = out.value
+    try:
         count = wintypes.DWORD()
         if _call(items, 7, ctypes.byref(count), argtypes=(ctypes.POINTER(wintypes.DWORD),)) < 0:
             return []
-        paths = []
+        names = []
         for i in range(count.value):
             item = ctypes.c_void_p()
             if _call(items, 8, i, ctypes.byref(item), argtypes=(wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))) < 0:
+                names.append("")
                 continue
             try:
                 name = ctypes.c_void_p()
-                if _call(item.value, 5, SIGDN_FILESYSPATH, ctypes.byref(name),
+                if _call(item.value, 5, name_kind, ctypes.byref(name),
                          argtypes=(wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))) >= 0 and name.value:
-                    paths.append(ctypes.wstring_at(name.value))
+                    names.append(ctypes.wstring_at(name.value))
                     ole32.CoTaskMemFree(name.value)
                 else:
-                    paths.append("")                           # not a file or a folder (a library, «Этот компьютер»…)
+                    names.append("")
             finally:
                 _release(item.value)
-        return paths
+        return names
     finally:
         _release(items)
-        _release(folder_view)
-        _release(view.value)
+
+
+def _put_on(folder_view: int, typed: str, other: str, still: Callable[[], bool]) -> str:
+    """The list on the name that ``other`` begins, when none begins with ``typed``: "selected", or "" — nothing done."""
+    names = _items(folder_view, SVGIO_ALLVIEW | SVGIO_FLAG_VIEWORDER, SIGDN_NORMALDISPLAY)
+    selected_count, current = ctypes.c_int(), ctypes.c_int(-1)
+    _call(folder_view, 7, SVGIO_SELECTION, ctypes.byref(selected_count),
+          argtypes=(wintypes.UINT, ctypes.POINTER(ctypes.c_int)))
+    if selected_count.value:                                   # (a folder just opened has the keyboard's item, unselected)
+        _call(folder_view, 10, ctypes.byref(current), argtypes=(ctypes.POINTER(ctypes.c_int),))
+    number = listsearch.meant(names, typed, other, current.value)
+    if number is None or not still():
+        return ""
+    hr = _call(folder_view, 15, number, SVSI_SELECT_ONLY, argtypes=(ctypes.c_int, wintypes.UINT))
+    return "selected" if hr >= 0 else ""
 
 
 def _window_hwnd(browser: int) -> int:
@@ -158,8 +185,8 @@ def _window_hwnd(browser: int) -> int:
     return hwnd.value or 0
 
 
-def selected(hwnd: int) -> list[str] | None:
-    """Paths selected on the tab in front of the Explorer window ``hwnd``; None if it is not found.
+def _on_tab(hwnd: int, work: Callable[[int], object]) -> object:
+    """``work(IShellBrowser)`` of the tab in front of the Explorer window ``hwnd``; None if it is not found.
 
     Call it from a thread of its own: it starts COM there."""
     ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)       # S_FALSE if this thread already has it
@@ -184,13 +211,25 @@ def selected(hwnd: int) -> list[str] | None:
                     continue
                 own = _window_hwnd(browser)
                 if (own == tab) if tab else (own and user32.GetAncestor(own, GA_ROOT) == hwnd):
-                    return _selection(browser)
+                    return work(browser)
             finally:
                 _release(browser)
                 _release(window.value)
         return None
     finally:
         _release(windows.value)
+
+
+def selected(hwnd: int) -> list[str] | None:
+    """Paths selected on the tab in front of the Explorer window ``hwnd``; None if it is not found."""
+    return _on_tab(hwnd, lambda browser: _on_view(
+        browser, lambda view: _items(view, SVGIO_SELECTION, SIGDN_FILESYSPATH), []))
+
+
+def put_on(hwnd: int, typed: str, other: str, still: Callable[[], bool]) -> str | None:
+    """A name typed into the list of the Explorer window ``hwnd`` (listsearch.py): the list on it, if it was typed in
+    the other layout and ``still()`` is what the user waits for.  "selected"; "" — nothing to do; None — not found."""
+    return _on_tab(hwnd, lambda browser: _on_view(browser, lambda view: _put_on(view, typed, other, still), None))
 
 
 def network_path(path: str) -> str:

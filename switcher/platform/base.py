@@ -181,6 +181,14 @@ class BaseBackend:
         """Whether the window in front is a "Save As" / "Export" file dialog (where snippets go)."""
         return False
 
+    def in_a_list(self) -> bool:
+        """Whether a list of files or a tree has the keyboard, not a text (listsearch.py)."""
+        return False
+
+    def find_in_list(self, typed: str, meant: str, still: Callable[[], bool]) -> str:
+        """Look for a name typed into that list; see platform/win_lists.py."""
+        return ""
+
     def _held_mods(self) -> frozenset[str] | None:
         """The modifiers the OS says are held right now; None where it cannot tell."""
         return None

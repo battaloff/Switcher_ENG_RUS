@@ -30,20 +30,30 @@ class SwitchedOff(Refusal):
         self.program = program
 
 
-def selected(answer: str, hwnd: int) -> list[str] | None:
-    """Paths selected on the open tab of the window ``hwnd`` (of the pane in use, if there are two); None if the
-    answer does not tell."""
+def _open_tab(answer: str, hwnd: int) -> dict | None:
+    """The open tab of the window ``hwnd`` (of the pane in use, if there are two); None if the answer does not tell."""
     state = json.loads(answer)
     if state.get("enabled") is False:
         raise SwitchedOff
     for window in state.get("windows") or ():
-        if str(window.get("hwnd")) != str(hwnd):
-            continue
-        tabs, number = window.get("tabs") or [], window.get("active_tab")
-        if not isinstance(number, int) or not 0 <= number < len(tabs) or tabs[number].get("selection_unavailable"):
-            return None
-        return [plain(path) for path in tabs[number].get("selection") or ()]
+        if str(window.get("hwnd")) == str(hwnd):
+            tabs, number = window.get("tabs") or [], window.get("active_tab")
+            return tabs[number] if isinstance(number, int) and 0 <= number < len(tabs) else None
     return None
+
+
+def selected(answer: str, hwnd: int) -> list[str] | None:
+    """Paths selected in the window ``hwnd``; None if the answer does not tell."""
+    tab = _open_tab(answer, hwnd)
+    if tab is None or tab.get("selection_unavailable"):
+        return None
+    return [plain(path) for path in tab.get("selection") or ()]
+
+
+def folder(answer: str, hwnd: int) -> str | None:
+    """The folder shown in the window ``hwnd``; None if it shows something else or the answer does not tell."""
+    tab = _open_tab(answer, hwnd)
+    return plain(tab["path"]) if tab and tab.get("kind") == "folder" and tab.get("path") else None
 
 
 def plain(path: str) -> str:

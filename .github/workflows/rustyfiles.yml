@@ -1,8 +1,9 @@
 name: RustyFiles
 
-# F9 in the real RustyFiles, the file manager the shop uses beside Explorer (tools/windows_rustyfiles_check.py).  Not a
-# step of the build: a download of another project must not hold a release up.  It runs only when its own files change,
-# and that program gets no token of this repository.
+# The real RustyFiles, the file manager the shop uses beside Explorer: F9 in it (tools/windows_rustyfiles_check.py) and
+# a name typed into its list in the wrong layout (tools/windows_list_check.py).  Not a step of the build: a download of
+# another project must not hold a release up.  It runs only when its own files change, and that program gets no token of
+# this repository.
 on:
   push:
     paths:
@@ -11,6 +12,10 @@ on:
       - "tools/rustyfiles.ahk"
       - "switcher/rustyfiles.py"
       - "switcher/platform/win_rustyfiles.py"
+      - "tools/windows_list_check.py"
+      - "switcher/listsearch.py"
+      - "switcher/platform/win_lists.py"
+      - "switcher/platform/win_explorer.py"
 
 permissions:
   contents: read
@@ -21,12 +26,12 @@ env:
 
 jobs:
   rustyfiles:
-    runs-on: windows-2022
-    timeout-minutes: 14
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 18
     strategy:
       fail-fast: false
-      matrix:
-        machine: [1]
+      matrix:  # what depends on the moment does not show every time; the older one has Explorer without tabs
+        windows: [windows-latest, windows-2025, windows-2022]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,3 +54,8 @@ jobs:
           $program = Get-Item "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
           "::notice title=RustyFiles::version $($program.VersionInfo.FileVersion)"
           python tools/windows_rustyfiles_check.py $program.FullName "$env:RUNNER_TEMP\pictures" "$env:RUNNER_TEMP\ahk\AutoHotkeyU64.exe"
+      - name: Names typed into lists
+        if: success() || failure()
+        shell: pwsh
+        timeout-minutes: 6
+        run: python tools/windows_list_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
