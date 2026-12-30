@@ -173,6 +173,71 @@ def test_a_button_reads_the_folder_opens_pdf_and_leaves_the_name_alone():
     assert window.pressed == ["ctrl+l", "ctrl+c", "shift+tab", "ctrl+l", "PDF\\", "ctrl+enter", "home"]
 
 
+def test_in_pdf_the_caret_goes_before_the_name_by_keys_alone():
+    """A posted click overtakes the keys a busy window has not read yet, and Shift+Tab after it goes on into the list: the
+    first file's name took the place of the typed one."""
+    window = Window(at=ORDER + r"\PDF")
+    window.click_name_box = lambda: pytest.fail("a click after Shift+Tab")
+    panel = its(window)
+    assert panel.folder() == (ORDER + r"\PDF", "PDF")
+    panel.caret_to_start()
+    assert window.pressed == ["ctrl+l", "ctrl+c", "shift+tab", "home"]
+    assert (window.focus, window.caret, window.selected) == ("name", 0, False) and unharmed(window)
+
+
+def test_a_click_at_the_last_moment():
+    """Home selects the first file of the list, and what is typed in the name box goes into the file's name."""
+    def into(place):
+        def click():
+            window.focus, window.touched, window.click, window.selected = place, True, True, False
+        return click
+
+    def right_after_look(number, click):
+        """… where the keyboard is."""
+        in_a_text, looks = window.in_a_text, []
+
+        def look():
+            there = in_a_text()
+            looks.append(there)
+            if len(looks) == number:
+                click()
+            return there
+
+        window.in_a_text = look
+
+    window = Window(at=ORDER + r"\PDF")
+    panel = its(window)
+    window.happens["shift+tab"] = into("list")
+    panel.folder()
+    panel.caret_to_start()
+    assert window.pressed[-1] == "shift+tab" and window.focus == "list" and unharmed(window)
+    window = Window()                                      # after our own click on the name box
+    panel = its(window)
+    panel.folder()
+    assert panel.go_into(ORDER + r"\PDF")
+    right_after_look(2, into("list"))
+    panel.caret_to_start()
+    assert window.pressed[-1] == "ctrl+enter" and window.focus == "list" and unharmed(window)
+    window = Window()                                      # before it: ours brings the keyboard back
+    panel = its(window)
+    panel.folder()
+    window.happens["ctrl+enter"] = lambda: setattr(window, "click", True)
+    assert panel.go_into(ORDER + r"\PDF")
+    panel.caret_to_start()
+    assert window.pressed[-1] == "home" and window.focus == "name" and unharmed(window)
+    window = Window()                                      # between Ctrl+L and the name of the folder
+    panel = its(window)
+    panel.folder()
+    window.happens["ctrl+l"] = into("name")
+    assert panel.go_into(ORDER + r"\PDF") and window.pressed.count("PDF\\") == 1 and unharmed(window)
+    window = Window()                                      # on «Сохранить», before Ctrl+Enter
+    panel = its(window)
+    panel.folder()
+    right_after_look(3, into("question"))
+    assert not panel.go_into(ORDER + r"\PDF", 0.3)
+    assert "ctrl+enter" not in window.pressed and unharmed(window)
+
+
 def test_a_disk_and_a_long_path_are_folders_too():
     long = "\\\\?\\UNC\\srv\\f\\" + "очень длинное имя заказа\\" * 11 + "BRAND     4 pl"
     plain = long.replace("\\\\?\\UNC\\", "\\\\")

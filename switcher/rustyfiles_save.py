@@ -15,7 +15,8 @@ name.  The rest goes by its own keys, as a person would press them, and a wrong 
 
 Ctrl+L opens the address box from anywhere, with the whole path of the folder selected: Ctrl+C reads it, what is typed takes
 its place.  Shift+Tab leaves that box for the name box.  A click beside everything leaves it for the list, and does nothing
-when the box is not open.
+when the box is not open.  Our clicks are posted, and a busy window takes what is posted before the keys it has not read yet:
+a click on the name box would overtake Shift+Tab, which would then go on into the list.  So no click follows that key.
 
 Pure: ``keys`` is the window itself (platform/win_rustyfiles_save.py), a made-up one in the tests.
 """
@@ -92,6 +93,7 @@ class SaveWindow:
         self.keys, self._sleep, self._clock = keys, sleep, clock
         self._read: tuple[str, str] | None = None  # the title when the folder was read last, and that folder
         self._clicked = False                      # the user has clicked somewhere since then
+        self._in_name_box = False                  # Shift+Tab has put the keyboard there, and we have pressed nothing since
 
     def _press(self, *combo: str) -> bool:
         """Never a key into another window: the user may have gone to one."""
@@ -120,11 +122,17 @@ class SaveWindow:
         return None
 
     def _user_clicked(self) -> bool:
+        """Asked right before a key that would do harm where the click may have put the keyboard."""
         self._clicked = self.keys.clicked() or self._clicked
         return self._clicked
 
+    def _forget_clicks(self) -> None:
+        self.keys.clicked()
+        self._clicked = False
+
     def _open_address_box(self) -> bool:
         """Its text is selected then."""
+        self._in_name_box = False
         if not self._press("ctrl", "l"):
             return False
         end = self._clock() + ANSWERS
@@ -136,13 +144,12 @@ class SaveWindow:
         return self.keys.in_front()
 
     def _address(self) -> str | None:
-        self.keys.clicked()                        # (the button itself)
-        self._clicked = False
+        self._forget_clicks()                      # (the button itself)
         if not self._open_address_box():
             return None
         text = self.keys.copy() or ""
         if not self._user_clicked():               # (that closes the box, and from the name box this would go into the list)
-            self._press("shift", "tab")
+            self._in_name_box = self._press("shift", "tab")
         found = folder_from_address(rustyfiles.plain(text), {})
         if found and self.keys.is_folder(found[0]):
             return found[0]
@@ -176,7 +183,7 @@ class SaveWindow:
 
     def _type_into_the_address_box(self, text: str) -> bool:
         before = self.keys.file_name()
-        if before is None or self._user_clicked() or not self._open_address_box():
+        if before is None or not self._open_address_box() or self._user_clicked():
             return False
         self.keys.type(text)
         self._sleep(TYPED)
@@ -187,7 +194,7 @@ class SaveWindow:
             log.info("save bar: RustyFiles: the name box took what was typed: %r, was %r", now, before)
             self.keys.set_file_name(before)
             return False
-        return not self._user_clicked() and self.keys.in_a_text() and self._press("ctrl", "enter")
+        return self.keys.in_a_text() and not self._user_clicked() and self._press("ctrl", "enter")
 
     def _arrives(self, name: str) -> bool:
         end = self._clock() + ARRIVES
@@ -201,12 +208,14 @@ class SaveWindow:
         """The keyboard in the name box, the caret before the name (nothing selected)."""
         if not self.keys.in_front():
             return
-        self.keys.click_name_box()                 # (on its picture before the text: the caret goes to the nearest letter)
-        for _ in range(12):
-            self._sleep(0.04)
-            if self.keys.in_a_text():
-                break
-        if self.keys.in_a_text():
+        if not self._in_name_box:
+            self._forget_clicks()
+            self.keys.click_name_box()             # (on its picture before the text: the caret goes to the nearest letter)
+            for _ in range(12):
+                self._sleep(0.04)
+                if self.keys.in_a_text():
+                    break
+        if self.keys.in_a_text() and not self._user_clicked():      # (the user has gone elsewhere: theirs)
             self._press("home")
 
     def new_folder(self) -> bool:
