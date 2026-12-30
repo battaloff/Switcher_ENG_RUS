@@ -433,6 +433,11 @@ class WindowsBackend(BaseBackend):
         hwnd = user32.GetForegroundWindow()
         return bool(hwnd) and looks_like_save(hwnd) and has_file_browser(hwnd)
 
+    def one_line(self) -> bool:
+        from .win_lists import one_line
+
+        return one_line()
+
     def in_a_list(self) -> bool:
         from .win_lists import has_keyboard
 

@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 imm32 = ctypes.WinDLL("imm32", use_last_error=True)
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
 user32.GetParent.argtypes = (wintypes.HWND,)
 user32.GetParent.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.c_void_p)
@@ -34,6 +35,7 @@ LISTS = {"SysListView32", "SysTreeView32"}
 WM_IME_CONTROL, IMC_GETCONVERSIONMODE, IMC_GETSENTENCEMODE = 0x0283, 0x0001, 0x0003
 SMTO_ABORTIFHUNG = 0x0002
 MENU_MODES = 0x04 | 0x08 | 0x10          # GUI_INMENUMODE, GUI_SYSTEMMENUMODE, GUI_POPUPMENUMODE
+GWL_STYLE, ES_MULTILINE = -16, 0x0004
 
 _texts_answer: bool | None = None        # does a text say so in ``_takes_text`` on this computer?  None: not seen yet
 
@@ -82,6 +84,23 @@ def has_keyboard() -> bool:
     """A list has the keyboard, not a text: letters look for a name there, and Backspace goes back a folder."""
     hwnd = int(user32.GetForegroundWindow() or 0)
     return bool(hwnd) and _keyboard_in(hwnd) != "text"
+
+
+def one_line() -> bool:
+    """A text of one line has the keyboard (a field of a dialog, a name being changed): Tab and Enter leave it.
+
+    In Explorer, in RustyFiles and in any list Tab goes on to the name of the next file.
+    """
+    hwnd = int(user32.GetForegroundWindow() or 0)
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if not hwnd or not user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)):
+        return False
+    focused = int(info.hwndFocus or 0)
+    name = class_name(focused).casefold() if focused else ""
+    if "edit" in name and "rich" not in name:       # (a program's own class may be made of it: WindowsForms10.EDIT.…)
+        return (not user32.GetWindowLongW(focused, GWL_STYLE) & ES_MULTILINE      # a long name wraps under an icon
+                or class_name(int(user32.GetParent(focused) or 0)) in LISTS | {"DirectUIHWND", "SHELLDLL_DefView"})
+    return win_rustyfiles.is_rustyfiles(hwnd)
 
 
 def find(typed: str, other: str, may_move: Callable[[], bool]) -> str:

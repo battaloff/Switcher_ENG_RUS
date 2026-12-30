@@ -181,6 +181,10 @@ class BaseBackend:
         """Whether the window in front is a "Save As" / "Export" file dialog (where snippets go)."""
         return False
 
+    def one_line(self) -> bool:
+        """Whether a text of one line has the keyboard: Tab and Enter leave it, nothing can be corrected there after them."""
+        return False
+
     def in_a_list(self) -> bool:
         """Whether a list of files or a tree has the keyboard, not a text (listsearch.py)."""
         return False

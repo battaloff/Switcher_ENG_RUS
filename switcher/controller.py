@@ -62,7 +62,8 @@ class Backend(Protocol):
     def restore_clipboard(self) -> None: ...
     def paste_text(self, text: str) -> None: ...
     def notify(self, message: str) -> None: ...
-    # optional: in_a_list() -> bool, find_in_list(typed, meant, may_move) -> str, press_keys(codes), in_save_dialog() -> bool
+    # optional: in_a_list() -> bool, one_line() -> bool, find_in_list(typed, meant, may_move) -> str, press_keys(codes),
+    # in_save_dialog() -> bool
 
 
 @dataclass
@@ -123,6 +124,7 @@ class Controller:
         self.early_rejected: tuple[str, str] | None = None  # (keys, lang) of an early switch erased by the user
         self._expansion: tuple[str, str] | None = None  # (typed, written) of the last snippet, for undo
         self._listed: listsearch.Name | None = None  # a name being typed into a list of files
+        self._one_line = False  # the word is typed into a text of one line, which Tab and Enter leave (a rename box)
         self._command_at = float("-inf")  # the last key that is neither a letter nor a space: Delete, F2, Enter, arrows…
         self._looks = 0  # how many times the backend was asked to look for one there…
         self._looking: tuple[int, float] | None = None  # …which of them it is at, and since when
@@ -305,6 +307,8 @@ class Controller:
         if self.cur is None and self._in_a_list():
             self._typed_in_list(stroke, letter or lang)
             return
+        if self.cur is None:
+            self._one_line = self._keyboard_is("one_line")
         if self._listed is not None:
             self._listed_goes_on()
         if self.cur is None:
@@ -334,11 +338,14 @@ class Controller:
 
     def _in_a_list(self) -> bool:
         """The keyboard is in a list or a tree: letters look for a name there, and our Backspace would go back a folder."""
-        check = getattr(self.backend, "in_a_list", None)
+        return self._keyboard_is("in_a_list")
+
+    def _keyboard_is(self, where: str) -> bool:
+        check = getattr(self.backend, where, None)
         try:
             return bool(check and check())
         except Exception:
-            log.exception("could not tell whether a list has the keyboard")
+            log.exception("could not tell whether the keyboard is %s", where)
             return False
 
     def _typed_in_list(self, key: Stroke | None, lang: str) -> None:
@@ -544,6 +551,13 @@ class Controller:
                 self._typed_in_list(None, self._listed.lang)  # "привет мир": a part of the name
                 return
             self._listed = None
+        if self._one_line and key != "space":
+            # the name is given and the next one is being changed, or the next field has the keyboard: a correction
+            # would go there, Backspaces first
+            if self.cur and self.cur.strokes:
+                self._commit(ch, allow_change=False)
+            self.reset(key)
+            return
         if self.cur and self.cur.strokes and self._expand_snippet(ch):
             return
         if self.cur and self.cur.strokes:
@@ -983,6 +997,8 @@ class Controller:
 
     def _rewrite(self, delete: int, text: str) -> None:
         self._generation += 1
+        if delete and self._in_a_list():
+            return  # the keyboard went from the text to a list meanwhile, and Backspace there goes back a folder
         if delete:
             self.backend.backspace(delete)
         if text:
@@ -1037,9 +1053,10 @@ class Controller:
     def convert_last(self) -> None:
         """Undo our last change, or convert the word the user is on / just finished."""
         now = self._now
-        if self._listed is not None:  # typed into a list of files: no word to convert, only the layout is wrong
-            self._switch_layout(other(self.layout or self._listed.lang))
-            self._listed = None
+        if self._listed is not None or (self.cur or self.history or self._expansion) and self._in_a_list():
+            # a list of files has the keyboard: there is no word to convert, only the layout can be wrong
+            self._switch_layout(other(self.layout or EN))
+            self.reset("list")
             return
         if self._expansion is not None and self.cur is None:
             typed, written = self._expansion  # the snippet was not wanted: back to what was typed

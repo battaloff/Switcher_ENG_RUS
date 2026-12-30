@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["SWITCHER_HOME"] = tempfile.mkdtemp(prefix="switcher-lists-")
 os.environ["SWITCHER_ACCEPT_INJECTED"] = "1"                     # the keys of this check are injected
-RETURN, TAB, SHIFT, F2 = 0x0D, 0x09, 0x10, 0x71
+RETURN, TAB, SHIFT, CONTROL, ESCAPE, F2 = 0x0D, 0x09, 0x10, 0x11, 0x1B, 0x71
 EN_LAYOUT, RU_LAYOUT = "00000409", "00000419"
 RUSTYFILES_SETTINGS = """language = "ru-RU"
 auto_update = false
@@ -48,6 +48,15 @@ def check(right: bool, what: str) -> None:
     say(f"{'ok  ' if right else 'FAIL'} {what}")
     if not right:
         failed.append(what)
+
+
+def report(part: str) -> None:
+    """What was said since the last one, where it can be read without the job's log (an annotation holds 4 KB)."""
+    if lines and os.environ.get("GITHUB_ACTIONS") == "true":
+        text = "\n".join(lines).replace("%", "%25").replace("\n", "%0A")
+        level = "error" if any(line.startswith("FAIL") for line in lines) else "notice"
+        print(f"::{level} title=Lists, {part}::{text}", flush=True)
+    lines.clear()
 
 
 def until(true, seconds: float, step: float = 0.1):
@@ -168,22 +177,68 @@ def in_a_list(user: User, sent: list[str], where: str, folder: str, selected) ->
         check(user.layout() == then, f"{where}: the layout is {user.layout()} now")
 
 
-def rename(user: User, sent: list[str], where: str, inside: Path, find: str, old: str) -> None:
+def names(folder: Path) -> list[str]:
+    return sorted(entry.name for entry in folder.iterdir())
+
+
+def restore(folder: Path, before: list[str]) -> None:
+    for name in set(names(folder)) - set(before):
+        (folder / name).rmdir()
+    for name in before:
+        (folder / name).mkdir(exist_ok=True)
+    time.sleep(1.5)
+
+
+def text_box() -> str:
+    from switcher.platform import win_lists
+
+    hwnd = int(win_lists.user32.GetForegroundWindow() or 0)
+    info = win_lists.GUITHREADINFO(cbSize=ctypes.sizeof(win_lists.GUITHREADINFO))
+    win_lists.user32.GetGUIThreadInfo(win_lists.user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info))
+    focused = int(info.hwndFocus or 0)
+    return (f"{win_lists.class_name(focused)} in {win_lists.class_name(int(win_lists.user32.GetParent(focused) or 0))}, "
+            f"style {win_lists.user32.GetWindowLongW(focused, win_lists.GWL_STYLE) & 0xFFFFFFFF:08x}, "
+            f"one line: {win_lists.one_line()}")
+
+
+def rename(user: User, sent: list[str], where: str, inside: Path) -> None:
     """The rename box of the same window is a text: the word is typed again in the other layout there."""
+    before = names(inside)
     user.set_layout(EN_LAYOUT)
-    user.types(find)
+    user.types("zebra")
     time.sleep(0.5)
     user.key(F2)
     time.sleep(1)
     sent.clear()
+    box = text_box()
     user.types("yjdsq")                                          # «новый»
     time.sleep(0.7)
     user.key(RETURN)
-    check(bool(until(lambda: (inside / "новый").is_dir(), 4)),
-          f"{where}: {old!r} is renamed to «новый», typed in the wrong layout; sent {sent}")
-    if (inside / "новый").is_dir():
-        (inside / "новый").rename(inside / old)
+    until(lambda: "новый" in names(inside), 4)
+    check("новый" in names(inside) and "Zebra" not in names(inside),
+          f"{where}: 'Zebra' is renamed to «новый», typed in the wrong layout: {names(inside)}; sent {sent}; {box}")
+    restore(inside, before)
+
+
+def next_name(user: User, sent: list[str], where: str, inside: Path) -> None:
+    """Tab in a rename box goes on to the name of the next file: the correction of the last word must not go there."""
+    before = names(inside)
+    user.set_layout(EN_LAYOUT)
+    user.types("akvarel")
+    time.sleep(0.5)
+    user.key(F2)
+    time.sleep(1)
+    sent.clear()
+    box = text_box()
+    user.types("yt")                                             # «не»: too short to be known before it is over
+    user.key(TAB)
     time.sleep(1.5)
+    then = text_box()
+    user.key(ESCAPE)
+    time.sleep(0.5)
+    wanted = sorted({"yt", *before} - {"AKVAREL     4 pl"})
+    check(names(inside) == wanted, f"{where}: a name and Tab: {names(inside)}; sent {sent}; {box}; then {then}")
+    restore(inside, before)
 
 
 def explorer(user: User, sent: list[str], home: Path) -> None:
@@ -202,12 +257,46 @@ def explorer(user: User, sent: list[str], home: Path) -> None:
         return [Path(path).name for path in win_explorer.selected(user.front()) or []]
 
     in_a_list(user, sent, "Explorer", "inside", selected)
-    rename(user, sent, "Explorer", home / "inside", "zebra", "Zebra")
+    report("Explorer")
+    for view, digit in (("details", "6"), ("large icons", "2")):
+        user.key(ord(digit), CONTROL, SHIFT)
+        time.sleep(1)
+        rename(user, sent, f"Explorer, {view}", home / "inside")
+        without_the_rule(lambda view=view: next_name(user, sent, f"Explorer, {view}, as before", home / "inside"))
+        next_name(user, sent, f"Explorer, {view}", home / "inside")
+        report(f"names in Explorer, {view}")
     user.set_layout(EN_LAYOUT)
     user.types("ghb")
     until(lambda: selected() == ["Привет мир     2 pl"], 4)
     user.key(RETURN)
     check(bool(until(lambda: "Привет мир" in user.title(), 4)), f"Explorer: Enter opens it: {user.title()!r}")
+
+
+def without_the_rule(work) -> None:
+    from switcher.platform.windows import WindowsBackend
+
+    rule, WindowsBackend.one_line = WindowsBackend.one_line, lambda self: False
+    try:
+        work()
+    finally:
+        WindowsBackend.one_line = rule
+
+
+def describe(hwnd: int) -> list[str]:
+    """The window and what is written in it."""
+    from switcher.platform.win_explorer import class_name
+    from switcher.platform.win_savebar import get_text
+
+    found, user32 = [f"{class_name(hwnd)} {get_text(hwnd)!r}"], ctypes.WinDLL("user32")
+    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def one(child, _):
+        if user32.IsWindowVisible(wintypes.HWND(child)) and get_text(child):
+            found.append(f"{class_name(child)} {get_text(child)[:80]!r}")
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(hwnd), each(one), 0)
+    return found
 
 
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
@@ -238,7 +327,11 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
     say(f"     the dialog {user.title()!r}: the keyboard is in {before}, then in {_keyboard_in(user.front()), user.layout()}; "
         f"the file name is {get_text(box) if box else None!r}")
     user.key(RETURN)                                             # opens the file the list is on
-    until(answer.exists, 10)
+    if not until(answer.exists, 6):
+        say(f"     Enter there did not close the dialog; in front now: {describe(user.front())}")
+        user.key(RETURN)
+        until(answer.exists, 4)
+        say(f"     Enter again; in front now: {describe(user.front())[:6]}")
     chosen = Path(answer.read_text(encoding="utf-8")).name if answer.exists() else "nothing was opened"
     process.kill()
     check(chosen == "Привет файл.txt" and not any("Backspace" in what for what in sent),
@@ -265,7 +358,11 @@ def rustyfiles(user: User, sent: list[str], home: Path, program: Path) -> None:
 
     check(win_rustyfiles.is_rustyfiles(user.front()) and "inside" in user.title(), f"RustyFiles is open: {user.title()!r}")
     in_a_list(user, sent, "RustyFiles", "inside", selected)
-    rename(user, sent, "RustyFiles", home / "inside", "zebra", "Zebra")
+    report("RustyFiles")
+    rename(user, sent, "RustyFiles", home / "inside")
+    without_the_rule(lambda: next_name(user, sent, "RustyFiles, as before", home / "inside"))
+    next_name(user, sent, "RustyFiles", home / "inside")
+    report("names in RustyFiles")
 
 
 def main(program: str = "") -> None:
@@ -278,7 +375,9 @@ def main(program: str = "") -> None:
         user.user32.LoadKeyboardLayoutW(layout, 0)
     sent, home = start_switcher(), folders()
     explorer(user, sent, home)
+    report("Enter in Explorer")
     open_dialog(user, sent, home)
+    report("an Open dialog")
     if program:
         rustyfiles(user, sent, home, Path(program).resolve())
 
@@ -291,8 +390,6 @@ if __name__ == "__main__":
         raise
     finally:
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
-        say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            text = "\n".join(lines).replace("%", "%25").replace("\n", "%0A")
-            print(f"::{'error' if failed else 'notice'} title=Lists::{text}", flush=True)
+        report("the end")
+        print(f"failed: {failed or 'nothing'}", flush=True)
         os._exit(1 if failed else 0)                             # (the program's threads would keep this one alive)

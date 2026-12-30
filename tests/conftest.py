@@ -579,6 +579,7 @@ class FakeScreen:
         self.os_knows_mods = True  # like Windows; False: like an OS that cannot tell
         self.save_dialog = False  # a "Save As" / "Export" dialog is in front
         self.controller: Controller | None = None
+        self.leaves_on_tab = False  # a text of one line: Tab and Enter take the keyboard elsewhere
         # a list of files has the keyboard, not a text (None): letters typed there look for a name, as in Explorer
         self.files: list[str] | None = None
         self.on = -1              # the name the list is on
@@ -603,6 +604,9 @@ class FakeScreen:
         assert self.files is not None
         for code in codes:
             self._seek(" " if code == " " else self.kb.layouts[self.layout].char(Stroke(code)))
+
+    def one_line(self):
+        return self.leaves_on_tab
 
     def in_a_list(self):
         return self.files is not None

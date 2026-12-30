@@ -131,6 +131,49 @@ def test_the_hotkey_changes_only_the_layout_there(explorer):
     assert explorer.layout == RU and explorer.went_back == 0
 
 
+def test_the_hotkey_after_going_from_the_file_name_to_the_list(make_screen):
+    # a word typed into the file name box, Tab, and the hotkey: Backspace would go to the list
+    s = make_screen(layout=EN, app="coreldrw")
+    s.keys("zebra")
+    s._event("press", "tab")
+    s.files = list(DAY)
+    s.double_shift()
+    assert s.went_back == 0 and s.text == "zebra" and s.layout == RU
+    assert s.controller.learner.profile.get_rule("layout", "zebra") is None      # nobody converted that word
+
+
+def test_a_word_is_not_corrected_once_a_list_has_the_keyboard(make_screen):
+    # Tab out of a text that does not tell it has one line (a program that draws its window itself)
+    s = make_screen(layout=RU, app="coreldrw")
+    s.write("превет", RU)
+    s.files = list(DAY)
+    s._event("press", "tab")
+    assert s.went_back == 0 and s.text == "превет"
+
+
+@pytest.mark.parametrize("word, layout", [("yt", EN), ("превет", RU), ("руддщ", RU)])
+def test_the_name_of_the_next_file_is_not_touched(make_screen, word, layout):
+    # F2, a name, Tab: Explorer takes the name and opens the next file's.  The correction of the last word went there
+    s = make_screen(layout=layout, app="explorer")
+    s.leaves_on_tab = True
+    s.write(word, layout)
+    given, s.text = s.text, "Договор"                        # the next file's name, selected
+    s._event("press", "tab")
+    assert s.text == "Договор" and given in (word, "hello")
+    s.text = ""
+    s.write("руддщ ", RU) if s.layout == RU else s.keys("ghbdtn ")
+    assert s.text in ("hello ", "привет ")                   # and the words before it stay out of it
+    assert s.controller.history[0].delim == " " and len(s.controller.history) == 1
+
+
+def test_a_tab_typed_into_a_text_stays_in_it(make_screen):
+    s = make_screen(layout=RU, app="notepad")
+    s.write("превет", RU)
+    s.text += "\t"
+    s._event("press", "tab")
+    assert s.text == "привет\t"
+
+
 # -- programs that can't be put on a name from outside, or do not show their names ---------------
 
 
