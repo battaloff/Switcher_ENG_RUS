@@ -1,11 +1,13 @@
-"""F9 in the real RustyFiles (Windows): does Switcher see the folder selected there, and say so when it may not?
+"""F9 in the real RustyFiles (Windows), the way a user gets there.
 
     python tools/windows_rustyfiles_check.py PROGRAM OUT_DIR [AUTOHOTKEY.EXE]
 
-PROGRAM is the rustyfiles.exe of an unpacked portable build (github.com/gelenmedya/rustyfiles/releases); it runs with
-settings of its own.  An order folder with a made-up name is selected in it, and F9 is pressed as a key.  With
-AutoHotkey v1 the function for the shop's own scripts (tools/rustyfiles.ahk) is asked the same.  Pictures of what was
-on screen go to OUT_DIR.  Not a step of the build: another project's download must not hold a release up.
+PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build (github.com/gelenmedya/rustyfiles/releases): that
+one keeps its settings beside itself.  Its switch for scripts is off at first: F9, pressed as a key, must say so and its
+button must open the switch; the switch is clicked, and from then on F9 and Shift+F9 must see the selected order folder
+(made-up names).  With AutoHotkey v1 a script like the shop's F8 (tools/rustyfiles.ahk) renames the folder, and F9 must
+see it right after.  Pictures go to OUT_DIR.  Not a step of the build: another project's download must not hold a
+release up.
 """
 
 from __future__ import annotations
@@ -23,16 +25,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("SWITCHER_HOME", tempfile.mkdtemp(prefix="switcher-rustyfiles-"))
-ON_CI = os.environ.get("GITHUB_ACTIONS") == "true"
-F9, SHIFT = 0x78, 0x10
-KEYUP = 0x0002
+F8, F9, SHIFT, ALT, UP = 0x77, 0x78, 0x10, 0x12, 0x26
+KEYUP, EXTENDED = 0x0002, 0x0001
+SETTINGS = """language = "ru-RU"
+auto_update = false
+show_whats_new = false
+quick_setup_closed = true
+background_offered = true
+"""
+F8_SCRIPT = """#NoEnv
+#NoTrayIcon
+#SingleInstance Force
+#IfWinActive ahk_exe rustyfiles.exe
+F8::
+hwnd := WinExist("A")
+path := SelectedInRustyFiles(hwnd, why)
+FileAppend, F8: %path%|%why%`n, {log}, UTF-8-RAW
+if (path = "")
+    return
+FileMoveDir, %path%, %path%     7 pl, R
+again := SelectAgainInRustyFiles(hwnd, path . "     7 pl")
+FileAppend, selected again: %again%`n, {log}, UTF-8-RAW
+return
+#IfWinActive
+"""
+lines: list[str] = []
+failed: list[str] = []
 
 
-def say(kind: str, text: str) -> None:
-    print(f"{kind}: {text}", flush=True)
-    if ON_CI:
-        escaped = text.replace("%", "%25").replace("\n", "%0A")[:12000]
-        print(f"::{'error' if kind == 'FAIL' else 'notice'} title=RustyFiles::{escaped}", flush=True)
+def say(text: str) -> None:
+    print(text, flush=True)
+    lines.append(text)
+
+
+def check(right: bool, what: str) -> None:
+    say(f"{'ok  ' if right else 'FAIL'} {what}")
+    if not right:
+        failed.append(what)
 
 
 def until(true, seconds: float, step: float = 0.1):
@@ -42,7 +71,7 @@ def until(true, seconds: float, step: float = 0.1):
     return found
 
 
-def main(program: Path, out: Path, autohotkey: str = "") -> int:
+def main(program: Path, out: Path, autohotkey: str = "") -> None:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     from PIL import ImageGrab
 
@@ -51,27 +80,26 @@ def main(program: Path, out: Path, autohotkey: str = "") -> int:
     from switcher.layouts import Keyboard
     from switcher.platform import create_backend, win_explorer, win_rustyfiles
 
+    if not (program.parent.parent / ".portable").is_file():
+        sys.exit(f"{program} is not in an unpacked portable build: its settings are the user's own")
+    settings = program.parent.parent / "data" / "settings.toml"
     user32 = ctypes.WinDLL("user32")
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.keybd_event.argtypes = (ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t)
     out.mkdir(parents=True, exist_ok=True)
-    home = Path(tempfile.mkdtemp(prefix="rustyfiles-"))
+    home = Path(tempfile.mkdtemp(prefix="orders-"))
     day = home / "CtP" / "2026" / "ДЕКАБРЬ" / "30,12,26"
-    orders = [day / "AKVAREL тест     4 pl", day / "ACME box, 2 шт     2 pl"]
-    for order in orders:
+    akvarel, acme = day / "AKVAREL тест     4 pl", day / "ACME box, 2 шт"
+    for order in (akvarel, acme):
         (order / "PDF").mkdir(parents=True)
         (order / "PDF" / "745-605_4_acme_box.pdf").write_bytes(b"%PDF-1.4\n")
-    settings = home / "settings"
-    settings.mkdir()
-    env = {**os.environ, "RUSTYFILES_CONFIG_DIR": str(settings), "RUSTYFILES_RENDERER": "cpu"}
-    for secret in ("GH_TOKEN", "GITHUB_TOKEN"):
-        env.pop(secret, None)
-    failed: list[str] = []
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(SETTINGS, encoding="utf-8")
 
-    def check(right: bool, what: str) -> None:
-        say("ok" if right else "FAIL", what)
-        if not right:
-            failed.append(what)
+    def size_of(hwnd: int) -> int:
+        place = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(place))
+        return (place.right - place.left) * (place.bottom - place.top)
 
     def windows() -> list[int]:
         found: list[int] = []
@@ -83,25 +111,28 @@ def main(program: Path, out: Path, autohotkey: str = "") -> int:
             return True
 
         user32.EnumWindows(visit, 0)
-        return found
+        return sorted(found, key=lambda hwnd: -size_of(hwnd))    # its own first, not a tip or a menu of it
 
-    def run(switch_on: bool, folder: Path) -> tuple[subprocess.Popen, int]:
-        (settings / "settings.toml").write_text(
-            f'language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nquick_setup_closed = true\n'
-            f'run_in_background = false\nbackground_offered = true\nstate_api = {str(switch_on).lower()}\n', encoding="utf-8")
-        process = subprocess.Popen([str(program), "--select", str(folder)], env=env)
+    def show(folder: Path) -> int:
+        """RustyFiles with the folder selected; its window."""
+        subprocess.Popen([str(program), "--select", str(folder)])
         shown = until(windows, 40)
-        time.sleep(4)                                            # the list is there, the folder selected
-        return process, shown[0] if shown else 0
+        time.sleep(3)                                            # the list is there, the folder selected
+        return shown[0] if shown else 0
 
     def picture(name: str) -> None:
         ImageGrab.grab().convert("RGB").save(out / f"{name}.png")
 
+    def key(code: int, flags: int = 0) -> None:
+        user32.keybd_event(code, 0, flags, 0)
+        time.sleep(0.05)
+        user32.keybd_event(code, 0, flags | KEYUP, 0)
+
     def in_front(hwnd: int) -> bool:
         for _ in range(5):
-            user32.keybd_event(0x12, 0, 0, 0)                    # with Alt down Windows lets a program bring a window up
+            user32.keybd_event(ALT, 0, 0, 0)                     # with Alt down Windows lets a program bring a window up
             user32.SetForegroundWindow(hwnd)
-            user32.keybd_event(0x12, 0, KEYUP, 0)
+            user32.keybd_event(ALT, 0, KEYUP, 0)
             time.sleep(0.4)
             if int(user32.GetForegroundWindow() or 0) == hwnd:
                 return True
@@ -116,8 +147,9 @@ def main(program: Path, out: Path, autohotkey: str = "") -> int:
             what: object = this_pc.selected(hwnd)
         except rustyfiles.SwitchedOff as off:
             what = off
+        say(f"     {action}: {'switched off' if isinstance(what, Exception) else what} "
+            f"in {(time.monotonic() - began) * 1000:.0f} ms")
         pressed.append((action, what))
-        say("ok", f"{action}: {what!r} in {(time.monotonic() - began) * 1000:.0f} ms")
 
     backend = create_backend(Keyboard("pc"))
     backend.explorer_keys = {(frozenset(), F9): "enter", (frozenset({"shift"}), F9): "show"}
@@ -129,68 +161,80 @@ def main(program: Path, out: Path, autohotkey: str = "") -> int:
         pressed.clear()
         if shift:
             user32.keybd_event(SHIFT, 0, 0, 0)
-        user32.keybd_event(F9, 0, 0, 0)
-        time.sleep(0.05)
-        user32.keybd_event(F9, 0, KEYUP, 0)
+        key(F9)
         if shift:
             user32.keybd_event(SHIFT, 0, KEYUP, 0)
         return pressed[0] if until(lambda: pressed, 8) else (None, "nothing heard")
 
-    def ask_script(hwnd: int) -> str:
-        """What the function for the shop's own AutoHotkey scripts gives: «path|why not»."""
-        answer, script = home / "answer.txt", home / "ask.ahk"
-        answer.unlink(missing_ok=True)
-        script.write_text(f'#NoEnv\n#NoTrayIcon\npath := SelectedInRustyFiles({hwnd:#x}, why)\n'
-                          f'FileAppend, %path%|%why%, {answer}, UTF-8-RAW\nExitApp\n'
-                          + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
-        began = time.monotonic()
-        ran = subprocess.run([autohotkey, "/ErrorStdOut", str(script)], capture_output=True, text=True, timeout=30, check=False)
-        say("ok", f"the script took {(time.monotonic() - began) * 1000:.0f} ms {ran.stdout} {ran.stderr}")
-        return answer.read_text(encoding="utf-8") if answer.exists() else "no answer"
-
+    script = None
     try:
-        process, hwnd = run(True, orders[0])
-        say("ok", f"window {hwnd:#x} «{win_explorer.class_name(hwnd)}» of {win_rustyfiles.program_of(hwnd)}")
-        picture("1 folder")
-        check(bool(hwnd), "RustyFiles has started")
-        say("ok", f"it answers: {win_rustyfiles.ask()}")
-        check(in_front(hwnd), "its window is in front")
-        for shift, action in ((False, "enter"), (True, "show")):
-            check(f9(shift) == (action, [str(orders[0])]), f"{'Shift+' if shift else ''}F9 sees the selected folder: {pressed}")
-        subprocess.run([str(program), "--select", str(orders[1])], env=env, timeout=30, check=False)
-        time.sleep(3)
-        picture("2 another folder")
-        check(f9()[1] == [str(orders[1])], f"F9 sees the other folder: {pressed}")
-        if autohotkey:
-            got = ask_script(hwnd)
-            check(got == f"{orders[1]}|", f"an AutoHotkey script sees it too: {got!r}")
-        process.kill()
-        process.wait(10)
-        until(lambda: not windows(), 10)
-
-        process, hwnd = run(False, orders[0])
-        check(in_front(hwnd), "its window is in front, the switch off")
-        action, off = f9()
+        hwnd = show(akvarel)
+        say(f"     window {hwnd:#x} «{win_explorer.class_name(hwnd)}» of {win_rustyfiles.program_of(hwnd)}")
+        check(in_front(hwnd), "RustyFiles is in front")
+        off = f9()[1]
         check(isinstance(off, rustyfiles.SwitchedOff) and Path(off.program).name.lower() == "rustyfiles.exe",
-              f"with the switch off F9 says so: {off!r}")
+              "its switch is off, and F9 says so")
+        win_rustyfiles.show_the_switch(off.program)              # the button of F9's window
+        time.sleep(4)
+        picture("1 the switch")
+        place = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(place))
+        user32.SetCursorPos(place.right - 72, place.top + 188)
+        time.sleep(0.3)
+        user32.mouse_event(0x0002, 0, 0, 0, 0)
+        time.sleep(0.05)
+        user32.mouse_event(0x0004, 0, 0, 0, 0)
+        check(bool(until(win_rustyfiles.ask, 5)), "a click on the switch, and RustyFiles answers")
+        picture("2 the switch is on")
+
+        hwnd = show(akvarel)
+        in_front(hwnd)
+        for shift, action in ((False, "enter"), (True, "show")):
+            check(f9(shift) == (action, [str(akvarel)]), f"{'Shift+' if shift else ''}F9 sees the selected folder")
+        key(UP, EXTENDED)
+        time.sleep(1)
+        check(f9()[1] == [str(acme)], "F9 sees the other folder")
+
+        renamed = day / "ACME box, 2 шт     3 pl"
+        acme.rename(renamed)                                     # as any program does it
+        time.sleep(1.5)
+        say(f"     renamed by a program, it answers: {win_rustyfiles.ask()}")
+        picture("3 renamed")
+        check(f9()[1] in ([], [str(renamed)]), "after that F9 sees it, or that nothing is selected")
+
         if autohotkey:
-            got = ask_script(hwnd)
-            check(got.startswith("|RustyFiles не показывает"), f"with the switch off the script says so: {got!r}")
-        os.environ.update(RUSTYFILES_CONFIG_DIR=str(settings), RUSTYFILES_RENDERER="cpu")
-        win_rustyfiles.show_the_switch(off.program)
-        time.sleep(5)
-        picture("3 the switch")
-        say("ok", f"windows of RustyFiles now: {[hex(w) for w in windows()]}, in front {int(user32.GetForegroundWindow() or 0):#x}")
+            log, source = home / "f8.txt", home / "f8.ahk"
+            source.write_text(F8_SCRIPT.replace("{log}", str(log))
+                              + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+            script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
+            time.sleep(1.5)
+            hwnd = show(akvarel)
+            in_front(hwnd)
+            key(F8)
+            told = until(lambda: "again" in (log.read_text(encoding="utf-8") if log.exists() else ""), 10)
+            after = day / f"{akvarel.name}     7 pl"
+            say(f"     the script: {log.read_text(encoding='utf-8') if log.exists() else 'silent'!r}")
+            check(bool(told) and after.is_dir(), "a script on F8 sees the folder and renames it")
+            picture("4 after F8")
+            check(f9()[1] == [str(after)], "F9 right after F8 sees the renamed folder")
+
+        subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
+        until(lambda: not windows(), 10)
+        hwnd = show(renamed)
+        in_front(hwnd)
+        check(f9()[1] == [str(renamed)], "RustyFiles started again: its switch is still on, F9 sees the folder")
     finally:
+        if script:
+            script.kill()
         backend.stop()
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
-        log = settings / "rustyfiles.log"
-        if log.exists():
-            say("ok", "its log ends with:\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]))
-    say("ok" if not failed else "FAIL", f"failed: {failed or 'nothing'}")
-    return 1 if failed else 0
+        say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":           # (only 10 annotations of a kind are kept: all in one)
+            text = "\n".join(lines).replace("%", "%25").replace("\n", "%0A")[:30000]
+            print(f"::{'error' if failed else 'notice'} title=RustyFiles::{text}", flush=True)
 
 
 if __name__ == "__main__":
-    threading.excepthook = lambda what: say("FAIL", f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
-    sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:4]))
+    threading.excepthook = lambda what: check(False, f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), *sys.argv[3:4])
+    sys.exit(1 if failed else 0)
