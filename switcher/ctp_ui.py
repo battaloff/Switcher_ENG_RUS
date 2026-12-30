@@ -82,8 +82,9 @@ class CrmKeys:
         try:
             work()
         except Exception as exc:
-            log.exception("«Внести в CRM» failed")
-            self.show_window(f"Не получилось: {exc}", error=True)
+            title = PLATES if counting else TITLE
+            log.exception("«%s» failed", title)
+            self.show_window(f"Не получилось: {exc}", title=title, error=True)
         finally:
             self._counting = False
             self._busy.release()

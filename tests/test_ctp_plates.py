@@ -303,6 +303,13 @@ def test_f8_says_what_is_missing():
     actions[0][1]()
     assert opened == ["rustyfiles.exe"]
 
+    def broken(hwnd):
+        raise RuntimeError("Explorer is gone")
+
+    s.selected = broken
+    s.keys.press("count", 7)
+    assert s.windows[-1][:2] == ("Подсчёт пластин", "Не получилось: Explorer is gone")
+
 
 def test_f9_right_after_f8_waits_for_it():
     s = Screen({"ACME": PDFS})
