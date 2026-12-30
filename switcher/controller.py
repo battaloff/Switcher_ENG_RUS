@@ -62,7 +62,7 @@ class Backend(Protocol):
     def caps_lock_off(self) -> None: ...
     def copy_selection(self) -> str | None: ...
     def restore_clipboard(self) -> None: ...
-    def paste_text(self, text: str) -> None: ...
+    def paste_text(self, text: str) -> bool: ...
     def notify(self, message: str) -> None: ...
     # optional: in_a_list() -> bool, one_line() -> bool, find_in_list(typed, meant, may_move) -> str, press_keys(codes),
     # in_save_dialog() -> bool
@@ -1180,9 +1180,9 @@ class Controller:
         if converted == text:  # nothing with a layout in it: digits, spaces
             self.backend.restore_clipboard()
             return
-        self._paste_selection(text, converted, target, "selection_swap")
+        pasted = self._paste_selection(text, converted, target, "selection_swap")
         select_back = getattr(self.backend, "select_back", None)
-        if select_back is not None:
+        if pasted and select_back is not None:
             select_back(len(converted.replace("\r\n", "\n")))
 
     def fix_selection(self, ask_claude: bool = False) -> None:
@@ -1294,13 +1294,18 @@ class Controller:
                 word = word[:start] + match_case(core, fix.word) + word[end:]
         return word, lang
 
-    def _paste_selection(self, text: str, fixed: str, target: str | None, kind: str) -> None:
+    def _paste_selection(self, text: str, fixed: str, target: str | None, kind: str) -> bool:
+        was = self.layout
         if target in (EN, RU):
             self._switch_layout(target)
-        self.backend.paste_text(fixed)
-        self.learner.profile.log_event(kind, app=self.app, typed_text=text[:200], final_text=fixed[:200],
-                                       final_lang=target or "")
+        pasted = self.backend.paste_text(fixed)
+        if pasted:
+            self.learner.profile.log_event(kind, app=self.app, typed_text=text[:200], final_text=fixed[:200],
+                                           final_lang=target or "")
+        elif was in (EN, RU) and was != self.layout:  # the text is as it was, and so is the layout
+            self._switch_layout(was)
         self.reset("selection")
+        return pasted
 
     def _selection_untouched(self, text: str, known: bool = True) -> None:
         self.backend.restore_clipboard()

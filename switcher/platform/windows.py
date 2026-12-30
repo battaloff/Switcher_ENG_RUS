@@ -12,6 +12,7 @@ from ctypes import wintypes
 
 from ..layouts import EN, RU, Stroke
 from .base import BaseBackend, numpad_key
+from .win_clipboard import Selection, System
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +166,7 @@ class WindowsBackend(BaseBackend):
         self.explorer_keys: dict[tuple[frozenset, int], str] = {}   # (modifiers, key code) → action
         self.explorer_press = None                                  # called with (action, that window)
         self._explorer_held: set[int] = set()
+        self._selection = Selection(lambda key: self._shortcut(("ctrl", key)), System(self._process_name))
         self._refresh_layouts()
 
     def _refresh_layouts(self) -> None:
@@ -562,6 +564,25 @@ class WindowsBackend(BaseBackend):
             self._send([(mod, 0, 0), (key, 0, 0), (key, 0, KEYBDINPUT.KEYUP), (mod, 0, KEYBDINPUT.KEYUP)])
         finally:
             self._settle()
+
+    def copy_selection(self) -> str | None:
+        text = self._selection.copy()
+        self._tell_if_kept()
+        return text
+
+    def restore_clipboard(self) -> None:
+        self._selection.put_back()
+
+    def paste_text(self, text: str) -> bool:
+        pasted = self._selection.paste(text)
+        self._tell_if_kept()
+        return pasted
+
+    def _tell_if_kept(self) -> None:
+        if self._selection.kept:
+            who = self._selection.keeper
+            busy, close = (f"программой «{who}»", "её") if who else ("другой программой", "программу, которая за ним следит")
+            self.notify(f"Текст не изменён: буфер обмена занят {busy}. Нажмите ещё раз, а если не поможет, закройте {close}.")
 
     def select_back(self, count: int) -> None:
         """Shift+Left ``count`` times in one batch, tagged as ours (the hook ignores it)."""

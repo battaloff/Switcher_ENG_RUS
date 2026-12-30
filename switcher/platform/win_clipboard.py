@@ -1,0 +1,227 @@
+"""What is selected in the program in front, taken with its own Ctrl+C and replaced with its Ctrl+V (Windows).
+
+Only one program at a time can have the clipboard open, and every change of it wakes the programs that follow it: the
+history of Windows itself, Office, CorelDRAW, clipboard managers.  Each opens it to look, and a program told to copy or
+to paste just then does nothing and says nothing: up to 0.9.15 Shift+Pause switched the layout and left the text as it
+was.  So
+
+- nothing is put there to find out whether anything is selected: the number Windows gives to every change tells it;
+- Ctrl+C is sent again if somebody had the clipboard open and nothing came;
+- Ctrl+V waits until nobody has had it open for a moment;
+- what was there before comes back when a busy program has had its time to paste too, and never over anything newer.
+
+``Selection`` is pure: ``System`` is the clipboard itself.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+
+log = logging.getLogger(__name__)
+
+COPY_SECONDS = 0.6            # so long the program has for Ctrl+C
+QUIET_SECONDS = 0.03          # after a change: nobody has had the clipboard open for so long
+BUSY_SECONDS = 1.5            # … and so long that is waited for
+PASTE_SECONDS = 0.25          # what is sent after Ctrl+V waits so long
+PUT_BACK_SECONDS = 0.8        # … and what was in the clipboard: a busy program gets to Ctrl+V only then
+LOOK_SECONDS = 0.004
+
+
+class System:
+    """The clipboard of Windows; ``name_of``: the program by its process id."""
+
+    def __init__(self, name_of: Callable[[int], str]):
+        import ctypes
+        from ctypes import wintypes
+
+        self._name_of, self._pid = name_of, wintypes.DWORD
+        self._byref = ctypes.byref
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self._user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+        self._user32.GetOpenClipboardWindow.restype = wintypes.HWND
+        self._user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        self._user32.OpenClipboard.argtypes = (wintypes.HWND,)
+
+    def number(self) -> int:
+        """Another one after every change."""
+        return self._user32.GetClipboardSequenceNumber()
+
+    def is_open(self) -> bool:
+        """Some window has it open (a program may open it without one: then only ``free`` tells)."""
+        return bool(self._user32.GetOpenClipboardWindow())
+
+    def holder(self) -> str:
+        """The program that has it open ("": nobody, or Windows does not tell)."""
+        pid, hwnd = self._pid(), self._user32.GetOpenClipboardWindow()
+        if not hwnd or not self._user32.GetWindowThreadProcessId(hwnd, self._byref(pid)):
+            return ""
+        return self._name_of(pid.value)
+
+    def free(self) -> bool:
+        if not self._user32.OpenClipboard(None):
+            return False
+        self._user32.CloseClipboard()
+        return True
+
+    def read(self) -> str | None:
+        """The text there ("" — something else, or nothing); None: another program keeps it."""
+        import pyperclip
+
+        try:
+            return pyperclip.paste()
+        except pyperclip.PyperclipException:
+            log.info("the clipboard could not be read", exc_info=True)
+            return None
+
+    def write(self, text: str) -> bool:
+        import pyperclip
+
+        try:
+            pyperclip.copy(text)
+        except pyperclip.PyperclipException:
+            log.info("the clipboard could not be written", exc_info=True)
+            return False
+        return True
+
+
+def _later(seconds: float, work: Callable[[], None]) -> None:
+    timer = threading.Timer(seconds, work)
+    timer.daemon = True
+    timer.start()
+
+
+class Selection:
+    """``press``: the program in front gets Ctrl and this key ("c", "v")."""
+
+    def __init__(self, press: Callable[[str], None], system, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep, later: Callable[[float, Callable[[], None]], None] = _later):
+        self._press, self._system = press, system
+        self._clock, self._sleep, self._later = clock, sleep, later
+        self._lock = threading.Lock()
+        self.kept = False                                  # another program kept the clipboard: nothing was done
+        self.keeper = ""                                   # … this one, if Windows told
+        self._before: str | None = None                    # what was in the clipboard before ``copy``
+        self._ours: str | None = None                      # what is there since ``copy`` or ``paste`` (None: not known)
+        self._pending: tuple[str, str | None] | None = None  # what comes back soon; what is there until then
+
+    def copy(self) -> str | None:
+        """The selected text; None: nothing is selected (or ``kept``), and the clipboard is as it was."""
+        self.kept = not self._wait_until_quiet(0)
+        if self.kept:
+            return None
+        with self._lock:
+            pending, self._pending = self._pending, None
+        was = self._ours = self._system.read()
+        early = pending is not None and was in (pending[1], None)  # pressed again before the clipboard was back
+        self._before = pending[0] if early else was
+        came, in_use = self._comes()
+        if in_use and not came:
+            log.info("the clipboard was in use, and Ctrl+C brought nothing: once more")
+            self.kept = not self._wait_until_quiet(0)
+            came = not self.kept and self._comes()[0]
+        if came and self._ours:
+            return self._ours
+        if early or came and self._before:                 # files, a picture, or nobody could read it
+            self.put_back()
+        return None
+
+    def paste(self, text: str) -> bool:
+        """``text`` in the place of what is selected; False: nothing was done, another program keeps the clipboard."""
+        self._something_newer()
+        self.kept = not self._holds(text)
+        if self.kept:
+            self.put_back()
+            return False
+        self._press("v")
+        self._sleep(PASTE_SECONDS)
+        before, self._before = self._before, None
+        if before is not None:
+            self._put_back_soon(before)
+        return True
+
+    def put_back(self) -> None:
+        """What the clipboard had before ``copy`` (nothing is to be pasted)."""
+        self._something_newer()
+        before, self._before = self._before, None
+        if before is not None and not self._system.write(before):
+            self._put_back_soon(before)
+
+    def _holds(self, text: str) -> bool:
+        """The clipboard has ``text``, and nobody has it open."""
+        for _ in range(3):
+            if not self._system.write(text):
+                self.keeper = self._system.holder()
+                return False
+            self._ours = text
+            if not self._wait_until_quiet(QUIET_SECONDS):
+                return False
+            there = self._system.read()
+            if there == text:
+                return True
+            self._ours = there                             # a late Ctrl+C, or a program that tidies up what is copied
+        log.info("the clipboard has %d characters instead of the %d put there", len(there or ""), len(text))
+        return True
+
+    def _something_newer(self) -> None:
+        """Claude thinks for seconds: what the user has copied meanwhile is what comes back."""
+        if self._before is not None and self._ours is not None:
+            now = self._system.read()
+            if now not in (None, self._ours):
+                self._before = now
+
+    def _put_back_soon(self, before: str) -> None:
+        with self._lock:
+            pending = self._pending = before, self._ours
+        self._later(PUT_BACK_SECONDS, lambda: self._put_back_late(pending, 5))
+
+    def _put_back_late(self, pending: tuple[str, str | None], tries: int) -> None:
+        with self._lock:
+            if self._pending is not pending:               # the next press has taken it over
+                return
+            there = self._system.read()
+            newer = there is not None and pending[1] not in (there, None)  # somebody has copied something since
+            if newer or not tries or there is not None and self._system.write(pending[0]):
+                self._pending = None
+                return
+        self._later(PUT_BACK_SECONDS, lambda: self._put_back_late(pending, tries - 1))
+
+    def _comes(self) -> tuple[bool, bool]:
+        """Whether Ctrl+C brings something in time (it is in ``_ours`` then: "" is no text, None could not be read), and
+        whether some program had the clipboard open."""
+        number, end, came, in_use = self._system.number(), self._clock() + COPY_SECONDS, False, False
+        self._press("c")
+        while self._clock() < end and not (came and self._ours):  # (some empty it first, and the text comes after that)
+            self._sleep(LOOK_SECONDS)
+            now = self._system.number()
+            if now == number:
+                in_use = in_use or self._system.is_open()
+                continue
+            number, came = now, True
+            self._ours = self._system.read() if self._wait_until_quiet(0) else None
+            self.kept = self._ours is None
+            if self.kept:
+                break
+        return came, in_use
+
+    def _wait_until_quiet(self, seconds: float) -> bool:
+        """Nobody has the clipboard open, nor has had it for ``seconds``."""
+        self.keeper = ""
+        began = now = quiet = self._clock()
+        while now - began < BUSY_SECONDS:
+            if self._system.is_open():
+                quiet, self.keeper = None, self._system.holder() or self.keeper
+            elif quiet is None:
+                quiet = now
+            if quiet is not None and now - quiet >= seconds:
+                if self._system.free():
+                    if self.keeper and now - began > 0.05:
+                        log.info("%s had the clipboard open: %.0f ms until it was free", self.keeper, (now - began) * 1000)
+                    return True
+                quiet = None                               # opened without a window: Windows does not tell by whom
+            self._sleep(LOOK_SECONDS)
+            now = self._clock()
+        log.warning("the clipboard is kept open by %s", self.keeper or "some program")
+        return False

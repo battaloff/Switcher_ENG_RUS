@@ -200,6 +200,151 @@ def bring_to_front(hwnd) -> bool:
     return user32.GetForegroundWindow() == hwnd
 
 
+FOLLOWER = """
+import ctypes, sys, time
+from ctypes import wintypes
+hold = float(sys.argv[1])
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+Procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.CreateWindowExW.argtypes = ((wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+                                   + (ctypes.c_int,) * 4 + (wintypes.HWND,) + (ctypes.c_void_p,) * 3)
+user32.SetWindowLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int, Procedure)
+user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+user32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.OpenClipboard.argtypes = user32.AddClipboardFormatListener.argtypes = (wintypes.HWND,)
+
+@Procedure
+def heard(hwnd, message, w, l):
+    if message == 0x031D:                                        # WM_CLIPBOARDUPDATE
+        for _ in range(200):
+            if user32.OpenClipboard(hwnd):
+                time.sleep(hold)
+                user32.CloseClipboard()
+                break
+            time.sleep(0.001)
+    return user32.DefWindowProcW(hwnd, message, w, l)
+
+hwnd = user32.CreateWindowExW(0, "STATIC", "clipboard follower", 0, 0, 0, 0, 0, None, None, None, None)
+user32.SetWindowLongPtrW(hwnd, -4, heard)
+print("ready" if user32.AddClipboardFormatListener(hwnd) else "not told of changes", flush=True)
+message = wintypes.MSG()
+while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+    user32.DispatchMessageW(ctypes.byref(message))
+"""
+
+
+def who_follows_the_clipboard() -> str:
+    """The programs that open the clipboard after a change of it, and when."""
+    import pyperclip
+
+    from switcher.platform.windows import WindowsBackend
+
+    user32.GetOpenClipboardWindow.restype = wintypes.HWND
+    seen: list[list] = []
+    pyperclip.copy("a change")
+    began = time.perf_counter()
+    while (now := time.perf_counter() - began) < 0.5:
+        hwnd = user32.GetOpenClipboardWindow()
+        if hwnd and seen and seen[-1][0] == hwnd:
+            seen[-1][2] = now
+        elif hwnd:
+            seen.append([hwnd, now, now])
+    pids = {}
+    for hwnd, _, _ in seen:
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pids[hwnd] = f"{class_name(hwnd)} of {WindowsBackend._process_name(pid.value) or pid.value}"
+    return ", ".join(f"{pids[hwnd]}: {first * 1000:.1f}-{last * 1000:.1f} ms" for hwnd, first, last in seen) or "nobody"
+
+
+def check_clipboard(app, layout, select, screen, press, results) -> None:
+    """Shift+Pause while another program opens the clipboard after every change of it: a program told to copy or to
+    paste just then does nothing.  The way of 0.9.15 (platform/base.py) is tried beside the present one."""
+    import types
+
+    import pyperclip
+
+    from switcher.layouts import EN
+    from switcher.platform.base import BaseBackend
+
+    backend, typed, meant, users = app.backend, "vfibyf? rfr ltkf", "машина, как дела", "what the user copied"
+    told = [f"after a change the clipboard is opened by {who_follows_the_clipboard()}"]
+
+    def follower(hold: float):
+        process = subprocess.Popen([sys.executable, "-c", FOLLOWER, str(hold)], stdout=subprocess.PIPE, text=True)
+        print(f"   a program that has the clipboard open for {hold} s after every change: {process.stdout.readline().strip()}")
+        return process
+
+    def swaps(rounds: int) -> tuple[int, float, list[str]]:
+        right, longest, wrong = 0, 0.0, []
+        for _ in range(rounds):
+            layout(EN)
+            select(typed)
+            pyperclip.copy(users)
+            time.sleep(0.4)
+            began = time.perf_counter()
+            press()
+            while screen() == typed and time.perf_counter() - began < 1.5:
+                time.sleep(0.01)
+            took = time.perf_counter() - began
+            time.sleep(1.4)
+            if screen() == meant and pyperclip.paste() == users:
+                right, longest = right + 1, max(longest, took)
+            else:
+                wrong.append(f"{screen()!r}, the layout {backend.current_layout()}, the clipboard {pyperclip.paste()!r}")
+        return right, longest, wrong
+
+    old = {name: types.MethodType(getattr(BaseBackend, name), backend)
+           for name in ("copy_selection", "paste_text", "restore_clipboard")}
+    rounds = 4
+    for hold in (0, 0.02, 0.1):
+        process = follower(hold) if hold else None
+        beside = f"beside a program that has the clipboard open for {hold * 1000:.0f} ms after every change" if hold else "alone"
+        vars(backend).update(old)
+        before = swaps(rounds)
+        for name in old:
+            delattr(backend, name)
+        now = swaps(rounds)
+        if process is not None:
+            process.kill()
+        told.append(f"Shift+Pause {beside}: the way of 0.9.15 {before[0]} of {rounds}, the longest {before[1]:.2f} s; now "
+                    f"{now[0]} of {rounds}, the longest {now[1]:.2f} s")
+        print(f"   {told[-1]}\n   the way of 0.9.15: {before[2]}")
+        print(f"{'OK  ' if now[0] == rounds else 'FAIL'} Shift+Pause {beside}: {now[0]} of {rounds} {now[2] or ''}")
+        results.append(now[0] == rounds)
+    note("Clipboard", "\n".join(told))
+
+    process, said, notifier = follower(5), [], backend.notifier
+    layout(EN)
+    select(typed)
+    backend.notifier = said.append
+    pyperclip.copy(users)
+    time.sleep(0.3)
+    press()
+    time.sleep(2.5)
+    process.kill()
+    process.wait()
+    time.sleep(1)
+    left = (screen(), backend.current_layout(), pyperclip.paste()) == (typed, EN, users) and "занят" in "".join(said)
+    print(f"{'OK  ' if left else 'FAIL'} Shift+Pause while a program keeps the clipboard: {screen()!r}, the layout "
+          f"{backend.current_layout()}, the clipboard {pyperclip.paste()!r}, told {said}")
+    backend.notifier = notifier
+    press()
+    time.sleep(1.5)
+    after = (screen(), pyperclip.paste()) == (meant, users)
+    print(f"{'OK  ' if after else 'FAIL'} … and once it is free: {screen()!r}, the clipboard {pyperclip.paste()!r}")
+
+    select("")
+    number = user32.GetClipboardSequenceNumber()
+    press()
+    time.sleep(2)
+    alone = pyperclip.paste() == users and user32.GetClipboardSequenceNumber() == number
+    print(f"{'OK  ' if alone else 'FAIL'} Shift+Pause with nothing selected leaves the clipboard alone: {pyperclip.paste()!r}")
+    results.extend((left, after, alone))
+
+
 def check_save_bar(app, dialog, user, Key, KeyCode, results):
     """The «Сохранить как» panel on a real Save As dialog: shown inside it without taking the focus,
     Ctrl+Shift+1 copies the order's name and opens its "PDF" folder, the typed file name stays."""
@@ -934,6 +1079,14 @@ def main() -> int:
     select("shift+pause")
     shift_pause()
     check("Shift+Pause swaps right text as well, no questions asked", "ыршае+зфгыу")
+
+    def shift_pause_quickly() -> None:
+        user.press(Key.shift)
+        tap(Key.pause)
+        time.sleep(0.05)
+        user.release(Key.shift)
+
+    check_clipboard(app, layout, select, screen, shift_pause_quickly, results)
 
     # Windows silently removes a hook that once answers too slowly; do the same and expect a recovery
     from pynput._util.win32 import SystemHook

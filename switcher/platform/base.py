@@ -333,7 +333,10 @@ class BaseBackend:
                     break
         finally:
             self._restore_clipboard = saved
-        return None if text == marker else text
+        if text == marker:
+            self.restore_clipboard()
+            return None
+        return text
 
     def restore_clipboard(self) -> None:
         """Put back what the clipboard held before copy_selection, when nothing gets pasted."""
@@ -362,11 +365,12 @@ class BaseBackend:
         finally:
             self._settle()
 
-    def paste_text(self, text: str) -> None:
+    def paste_text(self, text: str) -> bool:
+        """In the place of the selected text; False: it was not possible."""
         try:
             import pyperclip
         except ImportError:
-            return
+            return False
         saved = self._restore_clipboard
         pyperclip.copy(text)
         self._shortcut(self.PASTE_SHORTCUT)
@@ -374,6 +378,7 @@ class BaseBackend:
         if saved is not None:
             pyperclip.copy(saved)
             self._restore_clipboard = None
+        return True
 
     def notify(self, message: str) -> None:
         log.info("%s", message)

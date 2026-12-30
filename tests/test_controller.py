@@ -209,6 +209,22 @@ def test_selection_is_converted(make_screen):
     assert s.text == "Ghbdtn? rfr ltkf" and s.layout == EN
 
 
+def test_the_layout_stays_when_the_selection_could_not_be_replaced(make_screen):
+    s = make_screen(layout=EN)
+    s.text = s.selection = "Ghbdtn? rfr ltkf"
+
+    def shift_pause():
+        for kind, key in (("press", "shift"), ("press", "pause"), ("release", "shift")):
+            s._event(kind, key)
+
+    s.clipboard_kept = True
+    shift_pause()
+    assert s.text == s.selection == "Ghbdtn? rfr ltkf" and s.layout == EN
+    s.clipboard_kept = False
+    shift_pause()
+    assert s.text == s.selection == "Привет, как дела" and s.layout == RU
+
+
 def test_shift_pause_only_swaps_the_layout_like_punto(make_screen):
     ai = FakeAI("не понадобится")
     s = make_screen(layout=EN, ai=ai)

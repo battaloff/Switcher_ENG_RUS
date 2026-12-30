@@ -573,6 +573,7 @@ class FakeScreen:
         self.app = app
         self.caps = False
         self.selection = ""
+        self.clipboard_kept = False  # another program keeps the clipboard open: nothing can be pasted
         self.notes: list[str] = []
         self.clock = 100.0
         self.held: set[str] = set()  # modifiers held as the OS sees them
@@ -659,10 +660,13 @@ class FakeScreen:
         pass
 
     def paste_text(self, text):
+        if self.clipboard_kept:
+            return False
         if self.selection and self.text.endswith(self.selection):
             self.text = self.text[: -len(self.selection)]
         self.text += text
         self.selection = ""
+        return True
 
     def notify(self, message):
         self.notes.append(message)
