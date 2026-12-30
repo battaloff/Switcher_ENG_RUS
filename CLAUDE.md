@@ -125,6 +125,16 @@ user's Run key and Startup folder. `win_events.py` watches for Save As/Export di
 (`platform/dialogs.py`: by title or by the Save button) to switch to English and to allow snippets
 there; slow dialogs are re-checked.
 
+**Shift+Pause and the clipboard** (`platform/win_clipboard.py`: `Selection` is pure, `System` is the clipboard). The
+selection is taken with Ctrl+C and a line is typed over it; several lines and long texts are pasted, and so is whatever
+was copied together with a picture: a text selected as an object in CorelDRAW, where letters are commands (Office gives a
+picture of any text). Only one program at a time can have the clipboard open, and a program told to copy or paste just
+then does nothing and says nothing: up to 0.9.15 Shift+Pause switched the layout and left the text (on CI 2 of 4 with
+nobody around but Windows, 0 of 4 beside a program that opens it for 20 ms after every change). Explorer opens it 74–105
+ms after a change, the history 211 ms after it, so 30 ms of quiet before Ctrl+V were not enough either. Never put a mark
+on the clipboard, never write over something newer. Wine 9 shows all this in a container (`env -i`, a Windows Python from
+NuGet, Wine's Notepad).
+
 **GUI and app shell.** `gui_main.py` is the entry point of `Switcher.exe` (single instance, logging to
 `%APPDATA%\Switcher\switcher.log`, `--selftest` used by the build). Tk runs on the main thread (`gui.Ui`); other
 threads must hand UI work over with `Ui.call(fn)` or a value polled from the Tk thread — never call Tk from another

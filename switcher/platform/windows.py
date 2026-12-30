@@ -559,11 +559,9 @@ class WindowsBackend(BaseBackend):
         if mod is None or key is None:
             super()._shortcut(combo)
             return
-        self._busy()
-        try:
-            self._send([(mod, 0, 0), (key, 0, 0), (key, 0, KEYBDINPUT.KEYUP), (mod, 0, KEYBDINPUT.KEYUP)])
-        finally:
-            self._settle()
+        # nothing is ignored after it, as base.py does where our own keys can't be told from others: in a remote desktop a
+        # second Shift+Pause within 0.3 s was not heard
+        self._send([(mod, 0, 0), (key, 0, 0), (key, 0, KEYBDINPUT.KEYUP), (mod, 0, KEYBDINPUT.KEYUP)])
 
     def copy_selection(self) -> str | None:
         text = self._selection.copy()

@@ -27,9 +27,10 @@ class Desk:
     """The clipboard, a program with a text (``selected`` of it is selected), and ``followers``: after every change each
     has the clipboard open from … to … seconds after it.  The program gets a key ``slow`` seconds after it was sent."""
 
-    def __init__(self, field=TYPED, was=USERS, followers=(), slow=0.004):
+    def __init__(self, field=TYPED, was=USERS, followers=(), slow=0.004, drawn=False):
         self.now, self.events, self.count = 0.0, [], 0
         self.text, self.changes, self._holder = was, 100, None
+        self.drawn, self.picture = drawn, False                  # a drawing: what is copied there comes with a picture
         self.followers, self.slow = followers, slow
         self.field, self.selected, self.keys, self.wasted = field, field, [], 0
         self.selection = Selection(self.press, self.type_text, self, clock=lambda: self.now, sleep=self.sleep,
@@ -50,6 +51,7 @@ class Desk:
     # the clipboard
     def change(self, text, by):
         self.text, self.changes = text, self.changes + 2
+        self.picture = self.drawn and by == "program"
         for name, opens, closes in self.followers:
             if name != by:
                 self.later(opens, lambda name=name, hold=closes - opens: self.follow(name, hold))
@@ -78,6 +80,9 @@ class Desk:
 
     def free(self):
         return self._holder is None
+
+    def has_picture(self):
+        return self.picture
 
     def _ours(self):                                             # as pyperclip: tries for half a second
         end = self.now + 0.5
@@ -145,6 +150,14 @@ def test_a_line_is_typed_over_what_is_selected():
     assert d.text == USERS
 
 
+def test_nothing_is_typed_over_an_object_of_a_drawing():
+    """A text selected as an object in CorelDRAW or Illustrator: letters are commands there."""
+    d = Desk(drawn=True)
+    assert d.swapped() and d.keys == ["c", "v"] and d.field == MEANT
+    d.drawn = False                                              # … then letters of it are selected
+    assert d.swapped() and d.keys == ["c", "v", "c", "typed"] and d.field == TYPED
+
+
 def test_several_lines_are_pasted():
     d = Desk(LINES)
     assert d.swapped() and d.field == LINES_MEANT and d.keys == ["c", "v"]
@@ -185,6 +198,22 @@ def test_programs_that_open_the_clipboard_after_every_change(field, followers):
     assert d.text == USERS
 
 
+@pytest.mark.parametrize("field", [TYPED, LINES])
+def test_pressed_again_at_any_moment(field):
+    """The history of Windows has the clipboard open for a millisecond, 211 ms after a change: a Ctrl+C just then comes
+    to nothing, and nobody is seen between two looks."""
+    wasted = 0
+    for pause in [ms / 1000 for ms in range(0, 1100, 7)] + [ms / 10000 for ms in range(1850, 2050)]:
+        d = Desk(field, followers=ON_CI, slow=0.0045 + round(pause * 10000) % 5 / 1000)
+        assert d.swapped() and d.field == OTHER[field], pause
+        d.sleep(pause)
+        assert d.swapped() and d.field == field, pause
+        wasted += d.wasted
+        d.sleep(3)
+        assert d.text == USERS, pause
+    assert wasted > 5 or field == LINES                          # (nobody is at it any more when the lines are there)
+
+
 def test_random_followers():
     rnd = random.Random(7)
     pressed = wasted = 0
@@ -217,7 +246,7 @@ def test_ctrl_c_is_sent_again_when_nobody_was_seen():
     # are still at the last change of ours
     d = Desk(slow=0.0055)
     d.swapped()
-    d.sleep(0.4)                                                 # what the user had came back 0.1 s ago
+    d.sleep(0.7)                                                 # what the user had came back 0.4 s ago
     d.later(0.0045, lambda: d.opened_by("explorer"))
     d.later(0.0065, d.closed)
     assert d.swapped() and d.wasted == 1 and d.keys == ["c", "typed", "c", "c", "typed"] and d.field == TYPED

@@ -6,7 +6,9 @@ change, for 30 ms, the history after 211 ms), and a program told to copy or to p
 nothing: up to 0.9.15 Shift+Pause switched the layout and left the text as it was.  So
 
 - a line is typed over what is selected: nobody can get in the way of keys;
-- several lines and long texts are pasted, and Ctrl+V waits until nobody has had the clipboard open for a while;
+- several lines and long texts are pasted, and Ctrl+V waits until nobody has had the clipboard open for a while; so is
+  what was copied together with a picture of it: a text that is selected as an object of a drawing (CorelDRAW,
+  Illustrator), where letters are commands;
 - nothing is put there to find out whether anything is selected: the number Windows gives to every change tells it;
 - Ctrl+C is sent again if somebody had the clipboard open and nothing came;
 - what was there before comes back when a busy program has had its time to paste too, and never over anything newer.
@@ -30,8 +32,9 @@ BUSY_SECONDS = 1.5            # … and so long that is waited for
 PASTE_SECONDS = 0.25          # what is sent after Ctrl+V waits so long
 PUT_BACK_SECONDS = 0.8        # … and what was in the clipboard: a busy program gets to Ctrl+V only then
 TYPED_BACK_SECONDS = 0.3      # … when nothing was pasted
-FOLLOWED_SECONDS = 0.5        # after a change of ours the programs that follow the clipboard are still at it
+FOLLOWED_SECONDS = 0.5        # the programs that follow the clipboard are still at the last change of it
 LOOK_SECONDS = 0.004
+PICTURES = (2, 3, 8, 14, 17)  # CF_BITMAP, CF_METAFILEPICT, CF_DIB, CF_ENHMETAFILE, CF_DIBV5
 
 
 def can_be_typed(text: str) -> bool:
@@ -86,6 +89,10 @@ class System:
             log.info("the clipboard could not be read", exc_info=True)
             return None
 
+    def has_picture(self) -> bool:
+        """There is one beside the text (of an object of a drawing, of cells; Office gives one of any text)."""
+        return any(self._user32.IsClipboardFormatAvailable(kind) for kind in PICTURES)
+
     def write(self, text: str) -> bool:
         import pyperclip
 
@@ -114,10 +121,11 @@ class Selection:
         self._lock = threading.Lock()
         self.kept = False                                  # another program kept the clipboard: nothing was done
         self.keeper = ""                                   # … this one, if Windows told
+        self._picture = False                              # what was copied came with one: not to be typed over
         self._before: str | None = None                    # what was in the clipboard before ``copy``
         self._ours: str | None = None                      # what is there since ``copy`` or ``replace`` (None: not known)
         self._pending: tuple[str, str | None] | None = None  # what comes back soon; what is there until then
-        self._wrote_at = float("-inf")
+        self._changed_at = float("-inf")                   # the last change by us, or by a Ctrl+C of ours
 
     def copy(self) -> str | None:
         """The selected text; None: nothing is selected (or ``kept``), and the clipboard is as it was."""
@@ -129,7 +137,7 @@ class Selection:
         was = self._ours = self._system.read()
         early = pending is not None and was in (pending[1], None)  # pressed again before the clipboard was back
         self._before = pending[0] if early else was
-        followed = self._clock() - self._wrote_at < FOLLOWED_SECONDS
+        followed = self._clock() - self._changed_at < FOLLOWED_SECONDS
         came, in_use = self._comes()
         if (in_use or followed) and not came:              # (it may have been open for less than a look)
             log.info("the clipboard was in use, and Ctrl+C brought nothing: once more")
@@ -143,7 +151,7 @@ class Selection:
 
     def replace(self, text: str) -> bool:
         """``text`` in the place of what is selected; False: nothing was done, another program keeps the clipboard."""
-        if can_be_typed(text):
+        if can_be_typed(text) and not self._picture:
             self._type(text)
             before, self._before = self._before, None
             if before is not None:
@@ -173,7 +181,7 @@ class Selection:
 
     def _write(self, text: str) -> bool:
         done = self._system.write(text)
-        self._wrote_at = self._clock()
+        self._changed_at = self._clock()
         return done
 
     def _holds(self, text: str) -> bool:
@@ -226,8 +234,9 @@ class Selection:
             if now == number:
                 in_use = in_use or self._system.is_open()
                 continue
-            number, came = now, True
+            number, came, self._changed_at = now, True, self._clock()
             self._ours = self._system.read() if self._wait_until_quiet(0) else None
+            self._picture = self._system.has_picture()
             self.kept = self._ours is None
             if self.kept:
                 break

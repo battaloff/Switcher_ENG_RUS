@@ -8,8 +8,8 @@ Then two programs save a file: Notepad, whose window has a list of its own («К
 that adds nothing.  The first must stay Windows' own window, with what Switcher's panel needs; the second is
 RustyFiles' own, and what can be learnt of it from outside is written down.
 
-Programs that run as administrator, as everything on CI does, get Windows' window whatever that switch says: both are
-started with a user's rights.
+Programs that run as administrator, as everything on CI does, get Windows' window whatever that switch says (COM leaves
+the user's own classes out for them): both are started with a user's rights.
 """
 
 from __future__ import annotations
@@ -29,11 +29,12 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("SWITCHER_HOME", tempfile.mkdtemp(prefix="switcher-rustyfiles-"))
 CLASSES = ("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}", "{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}")
 SETTINGS = 'language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nquick_setup_closed = true\nbackground_offered = true\n'
-CONTROL, ESCAPE, UP = 0x11, 0x1B, 0x0002
+CONTROL, ESCAPE, ENTER, UP = 0x11, 0x1B, 0x0D, 0x0002
 lines: list[str] = []
 failed: list[str] = []
 
 SAVES = """
+whoami /groups | findstr Mandatory | Out-File -Encoding utf8 '{rights}'
 Add-Type -AssemblyName System.Windows.Forms
 $dialog = New-Object System.Windows.Forms.SaveFileDialog
 $dialog.InitialDirectory = '{folder}'
@@ -44,7 +45,7 @@ $dialog.Filter = 'PDF|*.pdf'
 
 #: what another program is told of a window: the parts, with their numbers and texts
 PARTS = """
-param([long]$window, [string]$name, [string]$button)
+param([long]$window, [string]$button)
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -52,13 +53,12 @@ $root = $element::FromHandle([IntPtr]$window)
 function Part($id) {
     $root.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($element::AutomationIdProperty, $id)))
 }
-if ($name) { (Part '1001').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($name) }
 if ($button) { (Part $button).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 Start-Sleep -Milliseconds 500
 foreach ($part in $root.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) {
     $value = $null
     if ($part.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { $value = $value.Current.Value }
-    "$($part.Current.ControlType.ProgrammaticName -replace 'ControlType.', '') $($part.Current.AutomationId) '$($part.Current.Name)' '$value'"
+    "$($part.Current.ControlType.ProgrammaticName -replace 'ControlType.', '') $($part.Current.AutomationId) '$($part.Current.Name)' '$value' at $($part.Current.BoundingRectangle)"
 }
 """
 
@@ -79,6 +79,57 @@ def until(true, seconds: float, step: float = 0.2):
     while not (found := true()) and time.monotonic() < deadline:
         time.sleep(step)
     return found
+
+
+class STARTUPINFO(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("reserved", wintypes.LPWSTR), ("desktop", wintypes.LPWSTR), ("title", wintypes.LPWSTR),
+                ("numbers", wintypes.DWORD * 8), ("show", wintypes.WORD), ("more", wintypes.WORD), ("bytes", ctypes.c_void_p),
+                ("handles", wintypes.HANDLE * 3)]
+
+
+class PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [("process", wintypes.HANDLE), ("thread", wintypes.HANDLE), ("pid", wintypes.DWORD), ("tid", wintypes.DWORD)]
+
+
+class LABEL(ctypes.Structure):
+    _fields_ = [("sid", ctypes.c_void_p), ("attributes", wintypes.DWORD)]
+
+
+def as_a_user(command: str) -> None:
+    """Starts it with a token of ours without the administrator in it, of the medium integrity level."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    level, token, sid = wintypes.HANDLE(), wintypes.HANDLE(), ctypes.c_void_p()
+    descriptor, acl = ctypes.c_void_p(), ctypes.c_void_p()
+    there, usual = wintypes.BOOL(), wintypes.BOOL()
+    by = ctypes.byref
+    advapi.SaferCreateLevel.argtypes = (wintypes.DWORD,) * 3 + (ctypes.c_void_p,) * 2
+    advapi.SaferComputeTokenFromLevel.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
+    advapi.ConvertStringSidToSidW.argtypes = (wintypes.LPCWSTR, ctypes.c_void_p)
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                                                                            ctypes.c_void_p)
+    advapi.GetSecurityDescriptorDacl.argtypes = (ctypes.c_void_p,) * 4
+    advapi.GetLengthSid.argtypes = (ctypes.c_void_p,)
+    advapi.SetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    advapi.CreateProcessAsUserW.argtypes = (wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+                                            wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p,
+                                            ctypes.c_void_p)
+
+    def done(right) -> None:
+        if not right:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    done(advapi.SaferCreateLevel(2, 0x20000, 1, by(level), None))                # SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER
+    done(advapi.SaferComputeTokenFromLevel(level, None, by(token), 0, None))
+    done(advapi.ConvertStringSidToSidW("S-1-16-8192", by(sid)))
+    label = LABEL(sid, 0x20)                                                     # SE_GROUP_INTEGRITY
+    done(advapi.SetTokenInformation(token, 25, by(label), ctypes.sizeof(label) + advapi.GetLengthSid(sid)))
+    # what it creates (the pipe to the save window) is its own to open
+    done(advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;WD)(A;;GA;;;SY)", 1, by(descriptor), None))
+    done(advapi.GetSecurityDescriptorDacl(descriptor, by(there), by(acl), by(usual)))
+    done(advapi.SetTokenInformation(token, 6, by(acl), ctypes.sizeof(acl)))
+    startup, process = STARTUPINFO(cb=ctypes.sizeof(STARTUPINFO)), PROCESS_INFORMATION()
+    done(advapi.CreateProcessAsUserW(token, None, ctypes.create_unicode_buffer(command), None, None, False, 0x10, None, None,
+                                     by(startup), by(process)))                  # CREATE_NEW_CONSOLE
 
 
 def its_save_windows(on: bool, library: Path) -> None:
@@ -112,9 +163,14 @@ def main(program: Path) -> None:
     user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
     user32.keybd_event.argtypes = (ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t)
     user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    home = Path(tempfile.mkdtemp(prefix="orders-", dir=os.environ.get("RUNNER_TEMP"))).resolve()
+    home = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve() / f"orders-{os.getpid()}"
     order = home / "AKVAREL тест     4 pl"
     (order / "PDF").mkdir(parents=True)
+    for folder in (home, program.parent.parent):                 # (Python's own temporary folders are its user's alone)
+        subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:(OI)(CI)F", "/T", "/Q"], capture_output=True, check=True)
+    log = Path(os.environ["LOCALAPPDATA"], "rustyfiles", "dialog.log")
+    log.parent.mkdir(exist_ok=True)                              # it writes one only if its folder is there
+    os.environ["RF_DIALOG_TRACE"] = "1"
 
     def windows(wanted) -> list[int]:
         found: list[int] = []
@@ -134,11 +190,6 @@ def main(program: Path) -> None:
 
     def is_dialog(hwnd: int) -> bool:
         return win_explorer.class_name(hwnd) == "#32770" and win_events.has_file_browser(hwnd)
-
-    def as_a_user(command: str) -> None:
-        done = subprocess.run(["runas", "/trustlevel:0x20000", command], capture_output=True, text=True, check=False, timeout=30)
-        if done.returncode:
-            say(f"     runas: {done.returncode} {(done.stdout or done.stderr).strip()}")
 
     def key(code: int, held: int = 0) -> None:
         for press in ([held] if held else []) + [code]:
@@ -162,10 +213,10 @@ def main(program: Path) -> None:
         return (f"«{win_events._title(hwnd)}», class {win_explorer.class_name(hwnd)}, of "
                 f"{Path(win_rustyfiles.program_of(hwnd)).name}, its owner {win_explorer.class_name(owner) if owner else None}")
 
-    def parts(hwnd: int, name: str = "", button: str = "") -> list[str]:
+    def parts(hwnd: int, button: str = "") -> list[str]:
         script = home / "parts.ps1"
         script.write_text(PARTS, encoding="utf-8-sig")
-        done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(hwnd), name, button],
+        done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(hwnd), button],
                               capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=60)
         if done.stderr.strip():
             say(f"     parts: {done.stderr.strip()[:600]}")
@@ -193,47 +244,54 @@ def main(program: Path) -> None:
         time.sleep(1)
 
         # … and one without
-        answer = home / "answer.txt"
-        script = home / "saves.ps1"
-        script.write_text(SAVES.format(folder=order, answer=answer), encoding="utf-8-sig")
-        as_a_user(f"powershell -NoProfile -STA -ExecutionPolicy Bypass -File {script}")
+        answer, rights, script = home / "answer.txt", home / "rights.txt", home / "saves.ps1"
+        script.write_text(SAVES.format(folder=order, answer=answer, rights=rights), encoding="utf-8-sig")
+        as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         found = until(lambda: windows(lambda hwnd: is_dialog(hwnd) or win_rustyfiles.is_rustyfiles(hwnd)), 40)
+        say(f"     its rights: {rights.read_text(encoding='utf-8-sig').strip() if rights.exists() else 'the script did not start'}")
         check(bool(found), "the other program's save window came up")
         if found:
             dialog = found[0]
             time.sleep(3)
-            say(f"     the save window of a program that adds nothing: {describe(dialog)}")
+            say(f"     the save window of a program that adds nothing: {describe(dialog)}, at {win_savebar._rect(dialog)}")
             check(win_rustyfiles.is_rustyfiles(dialog), "it is RustyFiles' own window")
             say(f"     for Switcher it is a save window: {bool(dialogs.is_save_dialog(dialog))}; "
                 f"looks like one: {win_events.looks_like_save(dialog)}; in front: {in_front(dialog)}")
             say(f"     its parts: {parts(dialog)}")
 
-            def address() -> str:
-                pyperclip.copy("")
-                in_front(dialog)
+            def address(goes_to: str = "") -> str:
+                """The folder it shows, by its address bar: Ctrl+L, Ctrl+C."""
+                if not in_front(dialog):
+                    return "it is not in front"
                 key(ord("L"), CONTROL)
+                if goes_to:
+                    pyperclip.copy(goes_to)
+                    key(ord("V"), CONTROL)
+                    key(ENTER)
+                    time.sleep(1)
+                    key(ord("L"), CONTROL)
+                pyperclip.copy("")
                 key(ord("C"), CONTROL)
                 there = pyperclip.paste()
                 key(ESCAPE)
-                return there
+                return f"{there!r}; still open: {bool(user32.IsWindow(dialog))}"
 
-            say(f"     its address bar by Ctrl+L, Ctrl+C: {address()!r}; still open: {bool(user32.IsWindow(dialog))}")
-            say(f"     «PDF» as the name and its button: {parts(dialog, 'PDF', '1')}")
-            say(f"     … the address bar then: {address()!r}; still open: {bool(user32.IsWindow(dialog))}")
+            say(f"     its address bar: {address()}")
+            say(f"     … after a way into «PDF» was typed there: {address(str(order / 'PDF'))}")
             say(f"     … its parts: {parts(dialog)}")
-            say(f"     the pipe for scripts: {win_rustyfiles.ask()!r}")
-            say(f"     … closed by its button: {parts(dialog, button='2')}")
+            say(f"     … its button «Сохранить»: {parts(dialog, button='1')}")
             until(answer.exists, 10)
-            say(f"     the program got: {answer.read_text(encoding='utf-8-sig').strip() if answer.exists() else None!r}; "
-                f"in the folder: {sorted(str(path.relative_to(home)) for path in home.rglob('*'))}")
+            say(f"     the program got: {answer.read_text(encoding='utf-8-sig').strip() if answer.exists() else None!r}")
     finally:
         its_save_windows(False, library)
         for image in ("rustyfiles.exe", "notepad.exe"):
             subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True, check=False)
         if sys.exc_info()[0]:
             check(False, f"the check itself: {sys.exc_info()[0].__name__}: {sys.exc_info()[1]}")
-        log = Path(os.environ["LOCALAPPDATA"], "rustyfiles", "dialog.log")
-        say(f"     its log: {log.read_text(encoding='utf-8', errors='replace')[-1500:] if log.exists() else None}")
+        said = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
+        say("     its log:")
+        for line in said[:12] + ["…"] * (len(said) > 24) + said[12:][-12:]:
+            say(f"       {line[:200]}")
         say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
         if os.environ.get("GITHUB_ACTIONS") == "true":           # (10 annotations of a kind, 4 KB each, are kept)
             text = "\n".join(lines).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
