@@ -35,6 +35,9 @@ quick_setup_closed = true
 background_offered = true
 state_api = true
 """
+FORM = """<!doctype html><meta charset="utf-8"><title>…</title><input id="a" autofocus><input id="b"><textarea id="c"></textarea>
+<script>setInterval(() => { document.title = ["a", "b", "c"].map(name => document.getElementById(name).value).join("|")
+  + "#" + document.activeElement.id + "#"; }, 100);</script>"""
 lines: list[str] = []
 failed: list[str] = []
 
@@ -117,7 +120,7 @@ class User:
         time.sleep(1.2)                                          # and the letters typed before are forgotten
 
 
-def start_switcher() -> list[str]:
+def start_switcher() -> tuple[object, list[str]]:
     """The whole program, without its windows; the list gets every Backspace and text it sends."""
     from switcher.app import App
     from switcher.config import Config
@@ -150,7 +153,7 @@ def start_switcher() -> list[str]:
     threading.Thread(target=app.run, kwargs={"tray": False}, daemon=True).start()
     time.sleep(3)
     say(f"     layouts: {sorted(app.backend._hkls)}")
-    return sent
+    return app, sent
 
 
 def folders() -> Path:
@@ -201,6 +204,16 @@ def text_box() -> str:
             f"one line: {win_lists.one_line()}")
 
 
+def typed_name() -> str:
+    from switcher.platform import win_lists
+    from switcher.platform.win_savebar import get_text
+
+    hwnd = int(win_lists.user32.GetForegroundWindow() or 0)
+    info = win_lists.GUITHREADINFO(cbSize=ctypes.sizeof(win_lists.GUITHREADINFO))
+    win_lists.user32.GetGUIThreadInfo(win_lists.user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info))
+    return get_text(int(info.hwndFocus or 0))
+
+
 def rename(user: User, sent: list[str], where: str, inside: Path) -> None:
     """The rename box of the same window is a text: the word is typed again in the other layout there."""
     before = names(inside)
@@ -213,10 +226,12 @@ def rename(user: User, sent: list[str], where: str, inside: Path) -> None:
     box = text_box()
     user.types("yjdsq")                                          # «новый»
     time.sleep(0.7)
+    typed, now = typed_name(), text_box()
     user.key(RETURN)
     until(lambda: "новый" in names(inside), 4)
     check("новый" in names(inside) and "Zebra" not in names(inside),
-          f"{where}: 'Zebra' is renamed to «новый», typed in the wrong layout: {names(inside)}; sent {sent}; {box}")
+          f"{where}: 'Zebra' is renamed to «новый», typed in the wrong layout: {names(inside)}; sent {sent}; {box}; "
+          f"typed {typed!r} in {now}, {user.title()!r}")
     restore(inside, before)
 
 
@@ -261,25 +276,18 @@ def explorer(user: User, sent: list[str], home: Path) -> None:
     for view, digit in (("details", "6"), ("large icons", "2")):
         user.key(ord(digit), CONTROL, SHIFT)
         time.sleep(1)
-        rename(user, sent, f"Explorer, {view}", home / "inside")
-        without_the_rule(lambda view=view: next_name(user, sent, f"Explorer, {view}, as before", home / "inside"))
         next_name(user, sent, f"Explorer, {view}", home / "inside")
+        for number in range(1, 8):
+            rename(user, sent, f"Explorer, {view}, {number}", home / "inside")
+            if not any(line.startswith("FAIL") for line in lines[-1:]):
+                lines.pop()                                      # only what went wrong is worth its place
+        say(f"     names given in Explorer, {view}: 7")
         report(f"names in Explorer, {view}")
     user.set_layout(EN_LAYOUT)
     user.types("ghb")
     until(lambda: selected() == ["Привет мир     2 pl"], 4)
     user.key(RETURN)
     check(bool(until(lambda: "Привет мир" in user.title(), 4)), f"Explorer: Enter opens it: {user.title()!r}")
-
-
-def without_the_rule(work) -> None:
-    from switcher.platform.windows import WindowsBackend
-
-    rule, WindowsBackend.one_line = WindowsBackend.one_line, lambda self: False
-    try:
-        work()
-    finally:
-        WindowsBackend.one_line = rule
 
 
 def describe(hwnd: int) -> list[str]:
@@ -297,6 +305,40 @@ def describe(hwnd: int) -> list[str]:
 
     user32.EnumChildWindows(wintypes.HWND(hwnd), each(one), 0)
     return found
+
+
+def enter_in_a_dialog(user: User, home: Path, layout: str, keys: str | None, what: str) -> None:
+    """Does Enter open the file the list is on at once, and does Switcher have a part in it?"""
+    from switcher.platform.win_lists import _keyboard_in
+
+    answer = home / "opened.txt"
+    answer.unlink(missing_ok=True)
+    script = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; "
+              f"$d.InitialDirectory = '{home / 'files'}'; $null = $d.ShowDialog(); "
+              f"[IO.File]::WriteAllText('{answer}', $d.FileName)")
+    process = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-Command", script])
+    until(lambda: user.user32.GetForegroundWindow() and user.title() in ("Open", "Открытие"), 30)
+    time.sleep(1.5)
+    for _ in range(8):
+        if _keyboard_in(user.front()) == "files":
+            break
+        user.key(TAB, SHIFT)
+        time.sleep(0.3)
+    user.set_layout(layout)
+    if keys:
+        user.types(keys)
+    else:
+        for _ in range(3):
+            user.key(0x28)                                       # Down
+    time.sleep(1.5)
+    pressed = 0
+    while pressed < 3 and not answer.exists():
+        user.key(RETURN)
+        pressed += 1
+        until(answer.exists, 3)
+    process.kill()
+    say(f"     {what}, {keys or 'arrows'}: opened {Path(answer.read_text(encoding='utf-8')).name if answer.exists() else None!r} "
+        f"at Enter number {pressed}")
 
 
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
@@ -338,6 +380,25 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
           f"an Open dialog: 'ghbdtn' and Enter open {chosen!r}; sent {sent}")
 
 
+def form(user: User, sent: list[str], home: Path) -> None:
+    """A form on a web page: Tab goes on to the next field."""
+    edge = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"
+    page = home / "form.html"
+    page.write_text(FORM, encoding="utf-8")
+    process = subprocess.Popen([str(edge), f"--user-data-dir={home / 'edge'}", "--no-first-run",
+                                "--no-default-browser-check", f"--app={page.as_uri()}"])
+    if not until(lambda: "#a#" in user.title(), 30):
+        say(f"     no form in Edge: {edge.exists()}, {user.title()!r}")
+    for word in ("yt", "ntrcn"):
+        user.set_layout(EN_LAYOUT)
+        sent.clear()
+        user.types(word)
+        user.key(TAB)
+        time.sleep(1.5)
+        say(f"     {word!r} and Tab in a form: {user.title()!r}; sent {sent}; {text_box()}")
+    process.kill()
+
+
 def rustyfiles(user: User, sent: list[str], home: Path, program: Path) -> None:
     from switcher.platform import win_rustyfiles
 
@@ -360,7 +421,6 @@ def rustyfiles(user: User, sent: list[str], home: Path, program: Path) -> None:
     in_a_list(user, sent, "RustyFiles", "inside", selected)
     report("RustyFiles")
     rename(user, sent, "RustyFiles", home / "inside")
-    without_the_rule(lambda: next_name(user, sent, "RustyFiles, as before", home / "inside"))
     next_name(user, sent, "RustyFiles", home / "inside")
     report("names in RustyFiles")
 
@@ -373,11 +433,18 @@ def main(program: str = "") -> None:
     subprocess.run(["powershell", "-NoProfile", "-Command", add_russian], check=False, timeout=90)
     for layout in (RU_LAYOUT, EN_LAYOUT):
         user.user32.LoadKeyboardLayoutW(layout, 0)
-    sent, home = start_switcher(), folders()
+    (app, sent), home = start_switcher(), folders()
     explorer(user, sent, home)
     report("Enter in Explorer")
+    for off, layout, keys in ((True, RU_LAYOUT, "ghbdtn"), (True, RU_LAYOUT, None), (False, RU_LAYOUT, "ghbdtn")):
+        app.controller.enabled = not off
+        enter_in_a_dialog(user, home, layout, keys, "Switcher is off" if off else "Switcher is on")
+    app.controller.enabled = True
+    report("Enter in a dialog")
     open_dialog(user, sent, home)
     report("an Open dialog")
+    form(user, sent, home)
+    report("a form")
     if program:
         rustyfiles(user, sent, home, Path(program).resolve())
 

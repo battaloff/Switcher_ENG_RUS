@@ -413,9 +413,11 @@ class WindowsBackend(BaseBackend):
                 log.exception("could not pass on foreign input")
 
     def start(self, sink) -> None:
-        super().start(sink)
+        # (win_lists is asked at the first letter typed, which must not wait for it to load)
+        from . import win_lists  # noqa: F401
         from .win_watchdog import HookWatchdog
 
+        super().start(sink)
         self._watchdog = HookWatchdog(self._restart_keyboard_hook, self._keys_go_elsewhere)
         self._watchdog_retry_at = time.monotonic() + 30  # give it time to start
         self._watchdog.start()

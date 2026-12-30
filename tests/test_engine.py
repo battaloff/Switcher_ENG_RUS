@@ -1,3 +1,5 @@
+import pickle
+
 import pytest
 
 from switcher.engine import Context, explain
@@ -88,3 +90,13 @@ def test_personal_vocab_changes_the_verdict(engine, keyboard, profile):
 def test_explain_is_readable(engine, keyboard):
     text = explain(decide(engine, keyboard, "ghbdtn", EN))
     assert "привет" in text and "переключить" in text
+
+
+def test_the_first_word_after_the_start_waits_for_nothing(models):
+    # The sums behind "after the first letters" were made at the first word typed, 30-150 ms of work: its next letter
+    # was on the screen before the correction, and "новый" became "yновй"
+    loaded = pickle.loads(pickle.dumps(models[RU].lexicon))
+    assert "_cum" not in models[RU].lexicon.__getstate__()            # the file stays small…
+    assert len(loaded._cum) == len(loaded) + 1                        # …and they are there once it is read
+    assert loaded.prefix_zipf("при") == pytest.approx(models[RU].lexicon.prefix_zipf("при"))
+    assert loaded.prefix_zipf("ghb") is None

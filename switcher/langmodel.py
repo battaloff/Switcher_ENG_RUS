@@ -57,6 +57,13 @@ class Lexicon:
             pos += len(w) + 1
         self._zipf = bytes(min(255, max(0, round(z * _ZIPF_SCALE))) for _, z in encoded)
         self._enc = enc
+        self._sum_up()
+
+    def _sum_up(self) -> None:
+        """The sums ``prefix_zipf`` goes by.  Made when the program starts: made at the first word typed they held it
+        up, and its next letter was on the screen before the correction ("yновй" for "новый")."""
+        per_byte = [10 ** (b / _ZIPF_SCALE) for b in range(256)]
+        self._cum = array("d", accumulate(map(per_byte.__getitem__, self._zipf), initial=0.0))
 
     def __len__(self) -> int:
         return len(self._offsets)
@@ -87,8 +94,12 @@ class Lexicon:
 
     def __getstate__(self):
         state = dict(self.__dict__)
-        state.pop("_cum", None)  # rebuilt on first use
+        state.pop("_cum", None)  # quicker made again than read
         return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._sum_up()
 
     def _bound(self, key: bytes, upper: bool) -> int:
         """First index whose word is >= key (upper: whose first len(key) bytes are > key)."""
@@ -112,11 +123,7 @@ class Lexicon:
         lo, hi = self._bound(key, False), self._bound(key, True)
         if lo >= hi:
             return None
-        cum = self.__dict__.get("_cum")
-        if cum is None:
-            per_byte = [10 ** (b / _ZIPF_SCALE) for b in range(256)]
-            cum = self._cum = array("d", accumulate((per_byte[b] for b in self._zipf), initial=0.0))
-        mass = cum[hi] - cum[lo]
+        mass = self._cum[hi] - self._cum[lo]
         return math.log10(mass) if mass > 0 else None
 
 

@@ -6,6 +6,7 @@ import ctypes
 import logging
 import os
 import stat
+import threading
 from collections.abc import Callable
 from ctypes import wintypes
 
@@ -32,6 +33,7 @@ imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
 
 # the usual lists and trees of programs, the desktop, Explorer's folder tree (a name edited in one has an Edit of its own)
 LISTS = {"SysListView32", "SysTreeView32"}
+RENAMED_IN = LISTS | {"CtrlNotifySink", "DirectUIHWND"}      # what the rename box of a list is in; Explorer's: the first
 WM_IME_CONTROL, IMC_GETCONVERSIONMODE, IMC_GETSENTENCEMODE = 0x0283, 0x0001, 0x0003
 SMTO_ABORTIFHUNG = 0x0002
 MENU_MODES = 0x04 | 0x08 | 0x10          # GUI_INMENUMODE, GUI_SYSTEMMENUMODE, GUI_POPUPMENUMODE
@@ -40,16 +42,20 @@ GWL_STYLE, ES_MULTILINE = -16, 0x0004
 _texts_answer: bool | None = None        # does a text say so in ``_takes_text`` on this computer?  None: not seen yet
 
 
+def _focus(hwnd: int) -> tuple[int, int]:
+    """The control with the keyboard in the window ``hwnd`` (0: not told), and what its thread is at (GUI_…)."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if not hwnd or not user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)):
+        return 0, 0
+    return int(info.hwndFocus or 0), info.flags
+
+
 def _keyboard_in(hwnd: int) -> str:
     """Where typed letters go in the window ``hwnd``: "files" (of Explorer, of a file dialog), "rustyfiles" (its list),
     "list" (any other, a tree), "nothing" (a menu, a toolbar, a pane without a text) or "text"."""
-    global _texts_answer
-    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
-    if not user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)):
-        return "text"
-    if info.flags & MENU_MODES:
+    focused, at = _focus(hwnd)
+    if at & MENU_MODES:
         return "nothing"
-    focused = int(info.hwndFocus or 0)
     name = class_name(focused) if focused else ""
     if name in LISTS:
         return "list"
@@ -59,25 +65,33 @@ def _keyboard_in(hwnd: int) -> str:
         return {"SHELLDLL_DefView": "files", "DUIViewWndClassName": "nothing"}.get(
             class_name(int(user32.GetParent(focused) or 0)), "text")
     if _texts_answer is None and (name == "Edit" or name.startswith("RichEdit")):
-        _texts_answer = _takes_text(focused)
+        threading.Thread(target=_ask_a_text, args=(focused,), daemon=True).start()     # the word there does not wait
     if win_rustyfiles.is_rustyfiles(hwnd) and not _takes_text(hwnd) and _texts_answer is not False:
         return "rustyfiles"
     return "text"
 
 
-def _takes_text(hwnd: int) -> bool:
-    """A text box of a RustyFiles window has the keyboard.
+def _takes_text(hwnd: int) -> bool | None:
+    """A text box of a RustyFiles window has the keyboard; None: the program is too busy to say.
 
     The window is drawn whole, there are no controls to ask.  But its library (GPUI) gives the window an input context
     only while something takes text, and the thread's input method window answers zeros when there is none.
     """
     window = imm32.ImmGetDefaultIMEWnd(hwnd)
-    for question in (IMC_GETSENTENCEMODE, IMC_GETCONVERSIONMODE):
+    for question in (IMC_GETSENTENCEMODE, IMC_GETCONVERSIONMODE) if window else ():
         answer = ctypes.c_size_t()
-        if window and user32.SendMessageTimeoutW(window, WM_IME_CONTROL, question, 0, SMTO_ABORTIFHUNG, 100,
-                                                 ctypes.byref(answer)) and answer.value:
+        if not user32.SendMessageTimeoutW(window, WM_IME_CONTROL, question, 0, SMTO_ABORTIFHUNG, 100, ctypes.byref(answer)):
+            return None
+        if answer.value:
             return True
     return False
+
+
+def _ask_a_text(hwnd: int) -> None:
+    global _texts_answer
+    answer = _takes_text(hwnd)
+    if answer or answer is False and _focus(hwnd)[0] == hwnd:       # (it may have lost the keyboard meanwhile)
+        _texts_answer = answer
 
 
 def has_keyboard() -> bool:
@@ -92,14 +106,11 @@ def one_line() -> bool:
     In Explorer, in RustyFiles and in any list Tab goes on to the name of the next file.
     """
     hwnd = int(user32.GetForegroundWindow() or 0)
-    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
-    if not hwnd or not user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)):
-        return False
-    focused = int(info.hwndFocus or 0)
+    focused, _ = _focus(hwnd)
     name = class_name(focused).casefold() if focused else ""
     if "edit" in name and "rich" not in name:       # (a program's own class may be made of it: WindowsForms10.EDIT.…)
         return (not user32.GetWindowLongW(focused, GWL_STYLE) & ES_MULTILINE      # a long name wraps under an icon
-                or class_name(int(user32.GetParent(focused) or 0)) in LISTS | {"DirectUIHWND", "SHELLDLL_DefView"})
+                or class_name(int(user32.GetParent(focused) or 0)) in RENAMED_IN)
     return win_rustyfiles.is_rustyfiles(hwnd)
 
 
