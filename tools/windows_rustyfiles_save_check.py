@@ -1,25 +1,33 @@
-"""The save windows of other programs while RustyFiles draws them, and Switcher's panel «Сохранить как» (Windows).
+"""Switcher's panel «Сохранить как» while RustyFiles draws the save windows of other programs (Windows).
 
-    python tools/windows_rustyfiles_save_check.py PROGRAM
+    python tools/windows_rustyfiles_save_check.py PROGRAM [PICTURES]
+    python tools/windows_rustyfiles_save_check.py --picture NAME PICTURES        what was seen, in annotations
 
 PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build.  Its switch «rustyfiles в окнах «Открыть» и
 «Сохранить»» is turned on the way it does it itself: two classes of Windows point at ``rustyfiles_dialog.dll`` beside it.
-Then two programs save a file: Notepad, whose window has a list of its own («Кодировка»), as CorelDRAW's has, and one
-that adds nothing.  The first must stay Windows' own window, with what Switcher's panel needs; the second is
-RustyFiles' own, and what can be learnt of it from outside is written down.  Then the button README tells of is pressed
-there («Впредь открывать в окне самой Windows»): the program must get Windows' window, with the panel, then and later.
+The whole Switcher runs, and another program asks for a file's name again and again.  A user with a mouse and a keyboard
+presses the panel's buttons and its hotkeys (in the Russian layout too, after a click in the list, in "PDF" already, while
+RustyFiles hangs now and then), pastes what was copied and presses «Сохранить»: the program must get the file it asked
+for, by that name, in "PDF", and never a file nobody saved.  Windows that open a file or choose a folder, and RustyFiles'
+ordinary ones, have no panel.
+
+Then what README tells of: a program whose window has controls of its own (Notepad's «Кодировка», as CorelDRAW has) keeps
+Windows' window, and RustyFiles' button «Впредь открывать в окне самой Windows» gives it to any other; the panel is there.
 
 Programs that run as administrator, as everything on CI does, get Windows' window whatever that switch says (COM leaves
-the user's own classes out for them): both are started with a user's rights.
+the user's own classes out for them): the other programs are started with a user's rights.
 """
 
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
+import random
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import winreg
 from ctypes import wintypes
@@ -27,42 +35,59 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-os.environ.setdefault("SWITCHER_HOME", tempfile.mkdtemp(prefix="switcher-rustyfiles-"))
+os.environ["SWITCHER_HOME"] = tempfile.mkdtemp(prefix="switcher-rustyfiles-")
+os.environ["SWITCHER_ACCEPT_INJECTED"] = "1"                     # the keys of this check are injected
 CLASSES = ("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}", "{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}")
 SETTINGS = 'language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nquick_setup_closed = true\nbackground_offered = true\n'
-CONTROL, ESCAPE, ENTER, UP = 0x11, 0x1B, 0x0D, 0x0002
+SHIFT, CONTROL, ALT, ENTER, ESCAPE, UP_ARROW = 0x10, 0x11, 0x12, 0x0D, 0x1B, 0x26
+EN_LAYOUT, RU_LAYOUT = "00000409", "00000419"
+ORDER, OTHER, NAME = "AKVAREL тест     4 pl", "ZEBRA     2 pl", "макет.pdf"
+log = logging.getLogger("check")
 lines: list[str] = []
 failed: list[str] = []
 
-SAVES = """
-whoami /groups | findstr /C:"Mandatory Label" | Out-File -Encoding utf8 '{rights}'
+#: the other program: does what ``asks.txt`` says ("save|folder|name"), tells in ``answer.txt`` what it got
+PROGRAM = r"""
 Add-Type -AssemblyName System.Windows.Forms
-foreach ($time in 1..3) {{
-    $dialog = New-Object System.Windows.Forms.SaveFileDialog
-    $dialog.InitialDirectory = '{folder}'
-    $dialog.FileName = 'макет.pdf'
-    $dialog.Filter = 'PDF|*.pdf'
-    "$($dialog.ShowDialog()) $($dialog.FileName)" | Out-File -Append -Encoding utf8 '{answer}'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileDialog {{
+    [PreserveSig] int Show(IntPtr owner);
+    void SetFileTypes(uint count, IntPtr types); void SetFileTypeIndex(uint index); void GetFileTypeIndex(out uint index);
+    void Advise(IntPtr events, out uint cookie); void Unadvise(uint cookie);
+    void SetOptions(uint options); void GetOptions(out uint options);
+    void SetDefaultFolder(IntPtr item); void SetFolder(IntPtr item); void GetFolder(out IntPtr item);
+    void GetCurrentSelection(out IntPtr item); void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
 }}
-"""
-
-#: what another program is told of a window: the parts, with their numbers and texts
-PARTS = """
-param([long]$window, [string]$button)
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$element = [System.Windows.Automation.AutomationElement]
-$root = $element::FromHandle([IntPtr]$window)
-function Part($id) {
-    $root.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($element::AutomationIdProperty, $id)))
-}
-if ($button) { (Part $button).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-Start-Sleep -Milliseconds 500
-foreach ($part in $root.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) {
-    $value = $null
-    if ($part.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { $value = $value.Current.Value }
-    "$($part.Current.ControlType.ProgrammaticName -replace 'ControlType.', '') $($part.Current.AutomationId) '$($part.Current.Name)' '$value' at $($part.Current.BoundingRectangle)"
-}
+public static class Bare {{
+    public static int Ask(string kind, uint options, string name) {{
+        var it = (IFileDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(kind)));
+        uint now; it.GetOptions(out now); it.SetOptions(now | options);
+        if (name != "") it.SetFileName(name);
+        return it.Show(IntPtr.Zero);
+    }}
+}}
+'@
+while ($true) {{
+    Start-Sleep -Milliseconds 100
+    if (-not (Test-Path -LiteralPath '{asks}')) {{ continue }}
+    $kind, $folder, $name = (Get-Content -LiteralPath '{asks}' -Encoding utf8 -TotalCount 1) -split '\|'
+    Remove-Item -LiteralPath '{asks}'
+    $answer = switch ($kind) {{
+        'bare' {{ [Bare]::Ask('C0B4E2F3-BA21-4773-8DBA-335EC946EB8B', 0, $name) }}
+        'folder' {{ [Bare]::Ask('DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7', 0x20, '') }}
+        default {{
+            $dialog = New-Object "System.Windows.Forms.$(if ($kind -eq 'open') {{ 'Open' }} else {{ 'Save' }})FileDialog"
+            $dialog.InitialDirectory = $folder
+            $dialog.FileName = $name
+            $dialog.Filter = 'PDF|*.pdf'
+            "$($dialog.ShowDialog()) $($dialog.FileName)"
+        }}
+    }}
+    [IO.File]::WriteAllText('{answer}', "$answer", (New-Object Text.UTF8Encoding $false))
+}}
 """
 
 
@@ -71,13 +96,23 @@ def say(text: str) -> None:
     lines.append(text)
 
 
-def check(right: bool, what: str) -> None:
+def check(right: bool, what: str) -> bool:
     say(f"{'ok  ' if right else 'FAIL'} {what}")
     if not right:
         failed.append(what)
+    return right
 
 
-def until(true, seconds: float, step: float = 0.2):
+def report(part: str) -> None:
+    """What was said since the last one, where it can be read without the job's log (an annotation holds 4 KB)."""
+    if lines and os.environ.get("GITHUB_ACTIONS") == "true":
+        text = "\n".join(lines).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        level = "error" if any(line.startswith("FAIL") for line in lines) else "notice"
+        print(f"::{level} title=RustyFiles' save window, {part}::{text}", flush=True)
+    lines.clear()
+
+
+def until(true, seconds: float, step: float = 0.1):
     deadline = time.monotonic() + seconds
     while not (found := true()) and time.monotonic() < deadline:
         time.sleep(step)
@@ -148,12 +183,502 @@ def its_save_windows(on: bool, library: Path) -> None:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
 
 
-def main(program: Path) -> None:
+class User:
+    """Somebody with a mouse and a keyboard."""
+
+    def __init__(self):
+        self.user32 = user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = user32.GetWindow.restype = user32.GetPropW.restype = wintypes.HWND
+        user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetPropW.argtypes = (wintypes.HWND, wintypes.LPCWSTR)
+        user32.GetKeyboardLayout.restype = user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
+        user32.LoadKeyboardLayoutW.argtypes = (wintypes.LPCWSTR, wintypes.UINT)
+        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.c_void_p)
+        user32.keybd_event.argtypes = (ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t)
+        user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t)
+        user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, *(ctypes.c_int,) * 4, wintypes.UINT)
+
+    def key(self, code: int | str, *held: int) -> None:
+        code = ord(code) if isinstance(code, str) else code
+        for modifier in held:
+            self.user32.keybd_event(modifier, 0, 0, 0)
+        self.user32.keybd_event(code, 0, 0, 0)
+        time.sleep(0.03)
+        self.user32.keybd_event(code, 0, 2, 0)
+        for modifier in reversed(held):
+            self.user32.keybd_event(modifier, 0, 2, 0)
+        time.sleep(0.07)
+
+    def types(self, keys: str) -> None:
+        for ch in keys:
+            self.key(ch.upper())
+
+    def click(self, x: int, y: int, times: int = 1) -> None:
+        self.user32.SetCursorPos(x, y)
+        time.sleep(0.4)
+        for _ in range(times):
+            for what in (0x0002, 0x0004):                        # MOUSEEVENTF_LEFTDOWN, …UP
+                self.user32.mouse_event(what, 0, 0, 0, 0)
+                time.sleep(0.06)
+
+    def front(self) -> int:
+        return int(self.user32.GetForegroundWindow() or 0)
+
+    def bring(self, hwnd: int) -> bool:
+        for _ in range(5):
+            if self.front() == hwnd:
+                return True
+            self.user32.keybd_event(ALT, 0, 0, 0)                # with Alt down Windows lets a program bring a window up
+            self.user32.SetForegroundWindow(hwnd)
+            self.user32.keybd_event(ALT, 0, 2, 0)
+            time.sleep(0.4)
+        return False
+
+    def layout(self, hwnd: int) -> str:
+        thread = self.user32.GetWindowThreadProcessId(hwnd, None)
+        return {0x409: "EN", 0x419: "RU"}.get((self.user32.GetKeyboardLayout(thread) or 0) & 0xFFFF, "?")
+
+    def set_layout(self, hwnd: int, which: str) -> None:
+        self.user32.PostMessageW(hwnd, 0x50, 0, self.user32.LoadKeyboardLayoutW(which, 0) or 0)
+        until(lambda: self.layout(hwnd) == {EN_LAYOUT: "EN", RU_LAYOUT: "RU"}[which], 3)
+
+    def windows(self, wanted) -> list[int]:
+        """The visible ones, the largest first: the window itself, not a tip of it."""
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _):
+            if self.user32.IsWindowVisible(hwnd) and wanted(int(hwnd)):
+                found.append(int(hwnd))
+            return True
+
+        self.user32.EnumWindows(visit, 0)
+
+        def size(hwnd: int) -> int:
+            place = wintypes.RECT()
+            self.user32.GetWindowRect(hwnd, ctypes.byref(place))
+            return (place.right - place.left) * (place.bottom - place.top)
+
+        return sorted(found, key=size, reverse=True)
+
+    def close(self, hwnd: int) -> None:
+        self.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        until(lambda: not self.user32.IsWindow(hwnd), 10)
+
+
+def a_larger_screen() -> str:
+    """The runner's is 1024×768: the save window has no room in it for much."""
+    class DEVMODE(ctypes.Structure):
+        _fields_ = [("name", wintypes.WCHAR * 32), ("version", wintypes.WORD * 2), ("size", wintypes.WORD), ("extra", wintypes.WORD),
+                    ("fields", wintypes.DWORD), ("position", ctypes.c_long * 2), ("orientation", wintypes.DWORD * 2),
+                    ("printer", ctypes.c_short * 5), ("form", wintypes.WCHAR * 32), ("pixels", wintypes.WORD), ("bits", wintypes.DWORD),
+                    ("width", wintypes.DWORD), ("height", wintypes.DWORD), ("rest", wintypes.DWORD * 10)]
+
+    user32 = ctypes.WinDLL("user32")
+    mode = DEVMODE(size=ctypes.sizeof(DEVMODE), fields=0x80000 | 0x100000, width=1920, height=1080)
+    result = user32.ChangeDisplaySettingsW(ctypes.byref(mode), 0)
+    time.sleep(2)
+    return f"{user32.GetSystemMetrics(0)}×{user32.GetSystemMetrics(1)} ({result})"
+
+
+class Check:
+    def __init__(self, program: Path, pictures: Path):
+        from switcher import gui, savebar_ui
+        from switcher.app import App
+        from switcher.config import Config
+        from switcher.savebar import new_folder_button
+
+        self.program, self.pictures, self.user = program, pictures, User()
+        home = self.home = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve() / f"orders-{os.getpid()}"
+        self.order, self.other = home / ORDER, home / OTHER
+        for folder in (self.order, self.other):
+            folder.mkdir(parents=True)
+            for name in ("a.pdf", "b.pdf"):
+                (folder / name).write_text("x", encoding="utf-8")
+        for folder in (home, program.parent.parent):             # (Python's own temporary folders are its user's alone)
+            subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:(OI)(CI)F", "/T", "/Q"], capture_output=True, check=True)
+        self.asks, self.answer = home / "asks.txt", home / "answer.txt"
+        config = Config()
+        config.ai.enabled = config.updates.check_automatically = False
+        config.save_bar.buttons.append(new_folder_button().to_dict())
+        self.root, self.app = gui.make_root(), App(config)
+        self.said: list[str] = []
+        self.app.backend.notify = lambda text, *_: self.said.append(text)
+        self.panel = savebar_ui.start_save_bar(self.root, self.app)
+        self.system, self.places, self.done = self.panel.system, [], threading.Event()
+        logging.getLogger("switcher").setLevel(logging.INFO)
+
+    # -- Tk's thread
+
+    def run(self) -> None:
+        threading.Thread(target=self.app.run, kwargs={"tray": False}, daemon=True).start()
+        threading.Thread(target=self._user, daemon=True).start()
+        self._look()
+        self.root.mainloop()
+
+    def _look(self) -> None:
+        """Where the panel's buttons are."""
+        from switcher.platform.win_savebar import _rect
+
+        self.places = ([_rect(button.winfo_id()) for button in self.panel.window.winfo_children()]
+                       if self.panel.position is not None else [])
+        if self.done.is_set():
+            self.root.quit()
+        else:
+            self.root.after(50, self._look)
+
+    # -- the user
+
+    def _user(self) -> None:
+        try:
+            self.everything()
+        except Exception as exc:
+            check(False, f"the check itself: {type(exc).__name__}: {exc}")
+            log.exception("the check itself")
+        finally:
+            self.done.set()
+
+    def title(self, dialog: int) -> str:
+        from switcher import rustyfiles
+        from switcher.platform.win_events import _title
+
+        return rustyfiles.shown(_title(dialog))
+
+    def seen(self, dialog: int):
+        from switcher.platform import win_rustyfiles_save
+
+        return win_rustyfiles_save._asker.now(dialog, 3)
+
+    def ask(self, kind: str, folder: Path | str = "", name: str = NAME, is_there=None) -> int:
+        """The other program asks for a file; the window it gets (0: none)."""
+        from switcher.platform import win_rustyfiles
+
+        self.answer.unlink(missing_ok=True)
+        self.said.clear()
+        before = set(self.user.windows(is_there or win_rustyfiles.is_rustyfiles))
+        draft = self.asks.with_suffix(".new")
+        draft.write_text(f"{kind}|{folder}|{name}", encoding="utf-8")
+        draft.replace(self.asks)
+        found = until(lambda: [w for w in self.user.windows(is_there or win_rustyfiles.is_rustyfiles) if w not in before], 40)
+        if not check(bool(found), f"the window of «{kind}» is there"):
+            return 0
+        self.user.bring(found[0])
+        return found[0]
+
+    def panel_is_on(self, dialog: int, seconds: float = 10) -> bool:
+        return bool(until(lambda: self.panel.dialog == dialog and self.places, seconds))
+
+    def idle(self) -> bool:
+        """The button has done its work."""
+        time.sleep(0.1)
+        return bool(until(lambda: not any(t.name == "switcher-save-bar" for t in threading.enumerate()), 20, 0.02))
+
+    def press(self, index: int) -> float:
+        """A click on a button of the panel; seconds its work took."""
+        left, top, right, bottom = self.places[index]
+        self.user.click((left + right) // 2, (top + bottom) // 2)
+        began = time.monotonic()
+        self.idle()
+        return time.monotonic() - began
+
+    def click_in_the_list(self, dialog: int) -> None:
+        """On its empty part: from then on RustyFiles takes the name of a file selected there for the file's name."""
+        seen = self.seen(dialog)
+        self.user.click((seen.name_box[0] + seen.name_box[2]) // 2, seen.name_box[1] - 90)
+
+    def save(self, dialog: int) -> str:
+        """A click on «Сохранить»; what the program got."""
+        left, top, right, bottom = self.seen(dialog).save
+        self.user.click((left + right) // 2, (top + bottom) // 2)
+        until(self.answer.exists, 8)
+        time.sleep(0.2)
+        return self.answer.read_text(encoding="utf-8") if self.answer.exists() else "nothing"
+
+    def picture(self, name: str, dialog: int) -> None:
+        from PIL import ImageGrab
+
+        from switcher.platform.win_savebar import _rect
+
+        left, top, right, bottom = _rect(dialog)
+        self.pictures.mkdir(parents=True, exist_ok=True)
+        it = ImageGrab.grab((max(0, left - 10), max(0, top - 50), right + 10, bottom + 10), include_layered_windows=True)
+        for quality in (45, 35, 25, 15, 5):
+            it.convert("RGB").save(self.pictures / f"{name}.webp", quality=quality, method=6)
+            if (self.pictures / f"{name}.webp").stat().st_size < 29_000:      # (what ``show`` can tell)
+                break
+
+    def unharmed(self, dialog: int, what: str) -> bool:
+        return check(bool(self.user.user32.IsWindow(dialog)) and not self.answer.exists(), f"{what}: nothing is saved by itself")
+
+    def everything(self) -> None:
+        for _ in range(100):
+            if self.app.backend._hkls:
+                break
+            time.sleep(0.1)
+        say(f"     layouts: {sorted(self.app.backend._hkls)}")
+        script = self.home / "program.ps1"
+        script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
+        as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
+        for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_new_folder,
+                     self.a_wide_window, self.a_question, self.other_windows, self.hangs, self.windows_own):
+            try:
+                part()
+            except Exception as exc:
+                check(False, f"{part.__name__}: {type(exc).__name__}: {exc}")
+                log.exception(part.__name__)
+            for hwnd in self.user.windows(self.is_any_dialog):
+                self.user.close(hwnd)
+            report(part.__name__.replace("_", " "))
+
+    def is_any_dialog(self, hwnd: int) -> bool:
+        from switcher.platform import win_events, win_explorer, win_rustyfiles
+
+        return win_rustyfiles.is_rustyfiles(hwnd) or win_explorer.class_name(hwnd) == "#32770" and win_events.has_file_browser(hwnd)
+
+    def describe(self, dialog: int) -> str:
+        from switcher.platform import win_events, win_explorer, win_rustyfiles
+        from switcher.platform.win_savebar import _rect
+
+        owner = int(self.user.user32.GetWindow(dialog, 4) or 0)
+        marks = [name for name in ("UxSubclassInfo", "CC32SubclassInfo") if self.user.user32.GetPropW(dialog, name)]
+        return (f"«{win_events._title(dialog)}» at {_rect(dialog)}, class {win_explorer.class_name(dialog)}, of "
+                f"{Path(win_rustyfiles.program_of(dialog)).name}, its owner {win_explorer.class_name(owner) if owner else None}, "
+                f"subclassed: {marks}, layout {self.user.layout(dialog)}")
+
+    def a_button(self) -> None:
+        dialog = self.ask("save", self.order)
+        there = self.panel_is_on(dialog)
+        say(f"     {self.describe(dialog)}")
+        say(f"     it tells: {self.seen(dialog)}")
+        check(there, f"the panel is there, {self.panel.where}, at {self.panel.position}, {len(self.places)} buttons")
+        time.sleep(1)
+        self.picture("usual", dialog)
+        took = self.press(1)
+        there = self.clipboard()
+        check(there == f"{ORDER} PANCH", f"«PANCH» copied {there!r} in {took:.2f} s")
+        check((self.order / "PDF").is_dir() and self.title(dialog) == "PDF", f"… made «PDF», and it is open: {self.title(dialog)!r}")
+        self.unharmed(dialog, "… and")
+        self.picture("in PDF", dialog)
+        self.user.key("V", CONTROL)
+        got = self.save(dialog)
+        check(got == rf"OK {self.order}\PDF\{ORDER} PANCH{NAME}", f"pasted before the name and saved: {got!r}")
+        say(f"     said: {self.said}")
+
+    def clipboard(self) -> str:
+        import pyperclip
+
+        return pyperclip.paste()
+
+    def a_hotkey_after_a_click_in_the_list(self) -> None:
+        for name in ("0 first.pdf", "a.pdf"):
+            (self.order / "PDF" / name).write_text("x", encoding="utf-8")
+        dialog = self.ask("save", self.home)
+        self.panel_is_on(dialog)
+        self.user.set_layout(dialog, RU_LAYOUT)
+        self.click_in_the_list(dialog)
+        self.user.key("L", CONTROL)                              # the user goes to the order themselves
+        self.app.backend.type_text(ORDER + "\\")
+        self.user.key(ENTER)
+        check(until(lambda: self.title(dialog) == ORDER, 5), f"the order is open: {self.title(dialog)!r}")
+        self.click_in_the_list(dialog)
+        say(f"     layout {self.user.layout(dialog)}")
+        began = time.monotonic()
+        self.user.key("3", CONTROL, SHIFT)
+        self.idle()
+        there = self.clipboard()
+        check(there == f"{ORDER} PANCH + ЗАГИБ", f"Ctrl+Shift+3 copied {there!r} in {time.monotonic() - began:.2f} s")
+        check(self.title(dialog) == "PDF", f"… and «PDF» is open: {self.title(dialog)!r}")
+        self.unharmed(dialog, "… and")
+        self.user.key("V", CONTROL)
+        got = self.save(dialog)
+        check(got == rf"OK {self.order}\PDF\{there}{NAME}", f"the name was left alone: {got!r}")
+        say(f"     said: {self.said}")
+
+    def already_in_pdf(self) -> None:
+        dialog = self.ask("save", self.order / "PDF")
+        self.panel_is_on(dialog)
+        took = self.press(0)
+        there = self.clipboard()
+        check(there == ORDER, f"in «PDF» the name of the folder around it is copied: {there!r} in {took:.2f} s")
+        check(self.title(dialog) == "PDF" and not (self.order / "PDF" / "PDF").exists(), f"… and it stays there: {self.title(dialog)!r}")
+        self.unharmed(dialog, "… and")
+        self.user.types("1")
+        got = self.save(dialog)
+        check(got == rf"OK {self.order}\PDF\1{NAME}", f"the caret is before the name: {got!r}")
+
+    def a_new_folder(self) -> None:
+        from PIL import Image
+
+        user32, number = self.user.user32, lambda: self.user.user32.GetClipboardSequenceNumber()
+        dialog = self.ask("save", self.other)
+        self.panel_is_on(dialog)
+        self.click_in_the_list(dialog)
+        picture = self.home / "picture.png"
+        Image.new("RGB", (40, 30), "red").save(picture)
+        copies = ("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+                  f"[Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromFile('{picture}'))")
+        subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", copies], check=False, timeout=60)
+        self.user.bring(dialog)
+        self.panel_is_on(dialog)
+        before = number()
+        self.press(len(self.places) - 1)
+        made = until(lambda: [f.name for f in self.other.iterdir() if f.is_dir()], 5)
+        check(bool(made) and number() == before and bool(user32.IsClipboardFormatAvailable(2)),
+              f"«Новая папка» made {made}, and the picture in the clipboard is left alone")
+        self.unharmed(dialog, "… and")
+        time.sleep(0.7)
+        self.picture("new folder", dialog)
+        self.user.types("test")
+        self.user.key(ENTER)
+        until(lambda: (self.other / "test").is_dir(), 3)
+        check((self.other / "test").is_dir(), f"… its name was typed: {[f.name for f in self.other.iterdir()]}")
+        self.unharmed(dialog, "… and")
+        got = self.save(dialog)
+        check(got == rf"OK {self.other}\{NAME}", f"… and the file's own was left alone: {got!r}")
+        say(f"     said: {self.said}")
+
+    def a_wide_window(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.order / "PDF")
+        dialog = self.ask("save", self.order)
+        width = self.user.user32.GetSystemMetrics(0)
+        self.user.user32.SetWindowPos(dialog, None, 10, 60, width - 40, 640, 0x0004)
+        time.sleep(1.5)
+        self.panel_is_on(dialog)
+        time.sleep(1)
+        say(f"     {width - 40} wide: {self.panel.where}, the buttons at {self.places}; it tells {self.seen(dialog)}")
+        check(self.panel.where == ("inside" if width > 1500 else "above"), f"the panel is {self.panel.where}")
+        self.picture("wide", dialog)
+        took = self.press(3)
+        check(self.clipboard() == f"{ORDER} ОБЖИГ" and self.title(dialog) == "PDF", f"«ОБЖИГ» there: {self.clipboard()!r} in {took:.2f} s")
+        self.unharmed(dialog, "… and")
+
+    def a_question(self) -> None:
+        """«… уже есть. Заменить?»: a button of the panel must not answer it."""
+        (self.order / "PDF").mkdir(exist_ok=True)
+        (self.order / "PDF" / NAME).write_text("the client's", encoding="utf-8")
+        dialog = self.ask("save", self.order / "PDF")
+        self.panel_is_on(dialog)
+        got = self.save(dialog)
+        front = self.user.front()
+        say(f"     the program got {got!r}; in front: {self.describe(front)}; the panel is on it: {self.panel.dialog == front}")
+        for index in "123":
+            self.user.key(index, CONTROL, SHIFT)
+            self.idle()
+        self.unharmed(dialog, "a question about a file that is there already")
+        say(f"     said: {self.said}")
+        self.user.key(ESCAPE)
+        time.sleep(0.5)
+
+    def other_windows(self) -> None:
+        from switcher.platform import win_rustyfiles_save
+
+        for kind in ("open", "folder", "bare"):
+            dialog = self.ask(kind, self.order, NAME if kind == "bare" else "")
+            time.sleep(3)
+            say(f"     {kind}: {self.describe(dialog)}")
+            say(f"     … for a program: {win_rustyfiles_save.is_for_a_program(dialog)}; it tells {self.seen(dialog)}")
+            if kind != "bare":
+                check(not self.panel.dialog, f"no panel in the window of «{kind}»")
+            self.user.close(dialog)
+        from switcher.platform import win_rustyfiles
+
+        before = set(self.user.windows(win_rustyfiles.is_rustyfiles))
+        as_a_user(f'"{self.program}" "{self.order}"')
+        own = until(lambda: [w for w in self.user.windows(win_rustyfiles.is_rustyfiles) if w not in before], 20)
+        if check(bool(own), "a window of RustyFiles itself"):
+            self.user.bring(own[0])
+            time.sleep(3)
+            say(f"     {self.describe(own[0])}")
+            check(not self.panel.dialog and not win_rustyfiles_save.is_for_a_program(own[0]), "… has no panel")
+            self.user.close(own[0])
+
+    def hangs(self) -> None:
+        """RustyFiles stops for a while now and then, at any moment of a button's work: keys and questions wait then."""
+        from switcher.platform import win_rustyfiles, win_rustyfiles_save
+
+        kernel32, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
+        dialog, over, stops = self.ask("save", self.order), threading.Event(), []
+        self.panel_is_on(dialog)
+        process = kernel32.OpenProcess(0x0800, False, win_rustyfiles_save._process(dialog))
+        seed = random.randrange(10**6)
+        rnd = random.Random(seed)
+
+        def stop_now_and_then() -> None:
+            while not over.is_set():
+                time.sleep(rnd.uniform(0.02, 0.5))
+                ntdll.NtSuspendProcess(process)
+                time.sleep(rnd.choice([0.05, 0.15, 0.3, 0.6]))
+                ntdll.NtResumeProcess(process)
+                stops.append(1)
+
+        times, wrong, refused = [], [], 0
+        thread = threading.Thread(target=stop_now_and_then, daemon=True)
+        thread.start()
+        try:
+            texts = [" PANCH", " PANCH + ЗАГИБ", " ОБЖИГ"]
+            for turn in range(10):
+                if self.title(dialog) == "PDF":
+                    self.user.bring(dialog)
+                    self.user.key(UP_ARROW, ALT)
+                    until(lambda: self.title(dialog) == ORDER, 8)
+                index, before = rnd.randrange(1, 4), len(self.said)
+                began = time.monotonic()
+                self.user.key(str(index + 1), CONTROL, SHIFT)
+                self.idle()
+                times.append(time.monotonic() - began)
+                there, shown = self.clipboard(), until(lambda: self.title(dialog) == "PDF", 2) and "PDF"
+                refused += len(self.said) - before
+                if not self.user.user32.IsWindow(dialog) or self.answer.exists():
+                    wrong.append(f"turn {turn}: the window is closed")
+                    break
+                if (there != ORDER + texts[index - 1] or shown != "PDF") and len(self.said) == before:
+                    wrong.append(f"turn {turn}: {there!r}, {self.title(dialog)!r}, and nothing said")
+        finally:
+            over.set()
+            thread.join(3)
+            ntdll.NtResumeProcess(process)
+        check(not wrong, f"RustyFiles stopped {len(stops)} times (seed {seed}), a button took "
+                         f"{', '.join(f'{took:.1f}' for took in times)} s, {refused} said it did not work: {wrong or 'nothing wrong'}")
+        say(f"     said: {self.said}")
+        self.unharmed(dialog, "after all that")
+        if win_rustyfiles.is_rustyfiles(dialog):
+            got = self.save(dialog)
+            check(got.startswith(f"OK {self.order}") and got.endswith(NAME), f"the name is still there: {got!r}")
+
+    def windows_own(self) -> None:
+        """A program with controls of its own in that window, and a program the user has given Windows' window back."""
+        from switcher.platform import win_events, win_explorer, win_rustyfiles
+
+        def is_dialog(hwnd: int) -> bool:
+            return win_explorer.class_name(hwnd) == "#32770" and win_events.has_file_browser(hwnd)
+
+        dialog = self.ask("save", self.order)
+        seen = self.seen(dialog)
+        (left, _, _, _), (_, top, _, bottom) = seen.name_box, seen.save
+        self.user.click(left + round((36 + 12 + 18) * (bottom - top) / 36), (top + bottom) // 2)    # the second of the lowest row
+        found = until(lambda: self.user.windows(is_dialog), 20)
+        check(bool(found) and self.panel_is_on(found[0]), "its second button gives Windows' window, and the panel is there")
+        for hwnd in found or ():
+            self.user.close(hwnd)
+        found = self.ask("save", self.order, is_there=self.is_any_dialog)
+        check(is_dialog(found) and self.panel_is_on(found), "… and from then on at once")
+        self.user.close(found)
+        as_a_user("notepad.exe")
+        notepad = until(lambda: self.user.windows(lambda hwnd: win_explorer.class_name(hwnd) == "Notepad"), 20)
+        check(bool(notepad) and self.user.bring(notepad[0]), "Notepad is there")
+        self.user.key("S", CONTROL)
+        found = until(lambda: self.user.windows(lambda hwnd: is_dialog(hwnd) or win_rustyfiles.is_rustyfiles(hwnd)), 25)
+        check(bool(found) and is_dialog(found[0]) and self.panel_is_on(found[0]),
+              "a save window with controls of the program's own stays Windows', and the panel is there")
+
+
+def main(program: Path, pictures: Path) -> None:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    import pyperclip
-
-    from switcher.platform import win_events, win_explorer, win_rustyfiles, win_savebar
-
+    say(f"     the screen: {a_larger_screen()}")
     if not (program.parent.parent / ".portable").is_file():
         sys.exit(f"{program} is not in an unpacked portable build: its settings are the user's own")
     library = program.with_name("rustyfiles_dialog.dll")
@@ -161,181 +686,45 @@ def main(program: Path) -> None:
     settings.parent.mkdir(exist_ok=True)
     if not settings.exists():
         settings.write_text(SETTINGS, encoding="utf-8")
-    user32 = ctypes.WinDLL("user32")
-    user32.GetForegroundWindow.restype = user32.GetWindow.restype = wintypes.HWND
-    user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
-    user32.keybd_event.argtypes = (ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t)
-    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    home = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve() / f"orders-{os.getpid()}"
-    order = home / "AKVAREL тест     4 pl"
-    (order / "PDF").mkdir(parents=True)
-    for folder in (home, program.parent.parent):                 # (Python's own temporary folders are its user's alone)
-        subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:(OI)(CI)F", "/T", "/Q"], capture_output=True, check=True)
-    log = Path(os.environ["LOCALAPPDATA"], "rustyfiles", "dialog.log")
-    log.parent.mkdir(exist_ok=True)                              # it writes one only if its folder is there
+    add_russian = ("$l = Get-WinUserLanguageList; if (@($l | Where-Object { $_.LanguageTag -like 'ru*' }).Count -eq 0) "
+                   "{ $l.Add('ru-RU'); Set-WinUserLanguageList $l -Force }")
+    subprocess.run(["powershell", "-NoProfile", "-Command", add_russian], check=False, timeout=90)
+    for layout in (RU_LAYOUT, EN_LAYOUT):
+        ctypes.WinDLL("user32").LoadKeyboardLayoutW(ctypes.c_wchar_p(layout), 0)
+    its_log = Path(os.environ["LOCALAPPDATA"], "rustyfiles", "dialog.log")
+    its_log.parent.mkdir(exist_ok=True)                          # it writes one only if its folder is there
     os.environ["RF_DIALOG_TRACE"] = "1"
-
-    def windows(wanted) -> list[int]:
-        found: list[int] = []
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def visit(hwnd, _):
-            if user32.IsWindowVisible(hwnd) and wanted(int(hwnd)):
-                found.append(int(hwnd))
-            return True
-
-        user32.EnumWindows(visit, 0)
-        return sorted(found, key=lambda hwnd: -size_of(hwnd))    # the window itself, not a tip of it
-
-    def size_of(hwnd: int) -> int:
-        place = win_savebar._rect(hwnd)
-        return (place[2] - place[0]) * (place[3] - place[1])
-
-    def is_dialog(hwnd: int) -> bool:
-        return win_explorer.class_name(hwnd) == "#32770" and win_events.has_file_browser(hwnd)
-
-    def key(code: int, held: int = 0) -> None:
-        for press in ([held] if held else []) + [code]:
-            user32.keybd_event(press, 0, 0, 0)
-        for press in [code] + ([held] if held else []):
-            user32.keybd_event(press, 0, UP, 0)
-        time.sleep(0.4)
-
-    def click(x: int, y: int) -> None:
-        user32.SetCursorPos(x, y)
-        time.sleep(0.5)
-        for what in (0x0002, 0x0004):                            # MOUSEEVENTF_LEFTDOWN, …UP
-            user32.mouse_event(what, 0, 0, 0, 0)
-            time.sleep(0.1)
-
-    def close(hwnd: int) -> None:
-        user32.PostMessageW(hwnd, 0x0010, 0, 0)
-        until(lambda: not user32.IsWindow(hwnd), 10)
-
-    def in_front(hwnd: int) -> bool:
-        for _ in range(5):
-            if int(user32.GetForegroundWindow() or 0) == hwnd:
-                return True
-            user32.keybd_event(0x12, 0, 0, 0)                    # with Alt down Windows lets a program bring a window up
-            user32.SetForegroundWindow(hwnd)
-            user32.keybd_event(0x12, 0, UP, 0)
-            time.sleep(0.4)
-        return False
-
-    def describe(hwnd: int) -> str:
-        owner = int(user32.GetWindow(hwnd, 4) or 0)
-        return (f"«{win_events._title(hwnd)}», class {win_explorer.class_name(hwnd)}, of "
-                f"{Path(win_rustyfiles.program_of(hwnd)).name}, its owner {win_explorer.class_name(owner) if owner else None}")
-
-    def parts(hwnd: int, button: str = "") -> list[str]:
-        script = home / "parts.ps1"
-        script.write_text(PARTS, encoding="utf-8-sig")
-        done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(hwnd), button],
-                              capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=60)
-        if done.stderr.strip():
-            say(f"     parts: {done.stderr.strip()[:600]}")
-        return [line.strip() for line in done.stdout.splitlines() if line.strip()]
-
-    dialogs = win_savebar.WindowsSaveDialogs()
+    logging.basicConfig(level=logging.WARNING, stream=sys.stdout, format="       %(name)s: %(message)s")
     its_save_windows(True, library)
     try:
-        # a window with controls of its own
-        as_a_user("notepad.exe")
-        notepad = until(lambda: windows(lambda hwnd: win_explorer.class_name(hwnd) == "Notepad"), 20)
-        check(bool(notepad) and in_front(notepad[0]), "Notepad is there")
-        key(ord("S"), CONTROL)
-        found = until(lambda: windows(lambda hwnd: is_dialog(hwnd) or win_rustyfiles.is_rustyfiles(hwnd)), 25)
-        if found:
-            dialog = found[0]
-            time.sleep(1.5)
-            say(f"     Notepad's save window: {describe(dialog)}")
-            check(is_dialog(dialog) and win_events.looks_like_save(dialog) and dialogs.is_save_dialog(dialog),
-                  "a save window with controls of the program's own stays Windows', and the panel is there")
-            say(f"     its folder: {dialogs.folder(dialog)}")
-            close(dialog)
-        else:
-            check(False, "Notepad's save window came up")
-        time.sleep(1)
-
-        # … and one without
-        answer, rights, script = home / "answer.txt", home / "rights.txt", home / "saves.ps1"
-        script.write_text(SAVES.format(folder=order, answer=answer, rights=rights), encoding="utf-8-sig")
-        as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
-        found = until(lambda: windows(lambda hwnd: is_dialog(hwnd) or win_rustyfiles.is_rustyfiles(hwnd)), 40)
-        say(f"     its rights: {rights.read_text(encoding='utf-8-sig').strip() if rights.exists() else 'the script did not start'}")
-        check(bool(found), "the other program's save window came up")
-        if found:
-            dialog = found[0]
-            time.sleep(3)
-            say(f"     the save window of a program that adds nothing: {describe(dialog)}, at {win_savebar._rect(dialog)}")
-            check(win_rustyfiles.is_rustyfiles(dialog), "it is RustyFiles' own window")
-            say(f"     for Switcher it is a save window: {bool(dialogs.is_save_dialog(dialog))}; "
-                f"looks like one: {win_events.looks_like_save(dialog)}; in front: {in_front(dialog)}")
-            say(f"     its parts: {parts(dialog)}")
-
-            def address(goes_to: str = "") -> str:
-                """The folder it shows, by its address bar: Ctrl+L, Ctrl+C."""
-                if not in_front(dialog):
-                    return "it is not in front"
-                key(ord("L"), CONTROL)
-                if goes_to:
-                    pyperclip.copy(goes_to)
-                    key(ord("V"), CONTROL)
-                    key(ENTER)
-                    time.sleep(1)
-                    key(ord("L"), CONTROL)
-                pyperclip.copy("")
-                key(ord("C"), CONTROL)
-                there = pyperclip.paste()
-                key(ESCAPE)
-                return f"{there!r}; still open: {bool(user32.IsWindow(dialog))}"
-
-            say(f"     its address bar: {address()}")
-            say(f"     … after a way into «PDF» was typed there: {address(str(order / 'PDF'))}")
-            say(f"     … its parts: {parts(dialog)}")
-            say(f"     … its button «Сохранить»: {parts(dialog, button='1')}")
-            until(answer.exists, 10)
-            say(f"     the program got: {answer.read_text(encoding='utf-8-sig').strip() if answer.exists() else None!r}")
-
-            # its button for Windows' window is the second of the lowest row (crates/rf-app/src/picker.rs)
-            until(lambda: not user32.IsWindow(dialog), 10)
-            found = until(lambda: windows(win_rustyfiles.is_rustyfiles), 30)
-            time.sleep(3)
-            at = {line.split()[1]: [int(number) for number in line.rsplit(" at ", 1)[1].split(",")]
-                  for line in (parts(found[0]) if found else [])}
-            check({"1", "1001"} <= set(at) and in_front(found[0]), "the program asks again, and it is RustyFiles' window again")
-            if {"1", "1001"} <= set(at):
-                (left, _, _, height), (_, top, _, high) = at["1001"], at["1"]
-                click(left + round((36 + 12 + 18) * height / 34), top + high // 2)     # each is 36 wide, with 12 between them
-                found = until(lambda: windows(is_dialog), 20)
-                time.sleep(1.5)
-                check(bool(found) and bool(dialogs.is_save_dialog(found[0])),
-                      "its second button gives Windows' window, and the panel is there")
-                say(f"     {describe(found[0]) if found else 'no window came'}")
-                for hwnd in found:
-                    close(hwnd)
-                found = until(lambda: windows(lambda hwnd: is_dialog(hwnd) or win_rustyfiles.is_rustyfiles(hwnd)), 20)
-                time.sleep(1.5)
-                check(bool(found) and bool(dialogs.is_save_dialog(found[0])), "… and from then on at once")
-                say(f"     {describe(found[0]) if found else 'no window came'}")
-                for hwnd in found:
-                    close(hwnd)
+        Check(program, pictures).run()
     finally:
         its_save_windows(False, library)
         for image in ("rustyfiles.exe", "notepad.exe"):
             subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True, check=False)
-        if sys.exc_info()[0]:
-            check(False, f"the check itself: {sys.exc_info()[0].__name__}: {sys.exc_info()[1]}")
-        said = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
+        said = its_log.read_text(encoding="utf-8", errors="replace").splitlines() if its_log.exists() else []
         say("     its log:")
-        for line in said[:12] + ["…"] * (len(said) > 24) + said[12:][-12:]:
+        for line in said[-14:]:
             say(f"       {line[:200]}")
         say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
-        if os.environ.get("GITHUB_ACTIONS") == "true":           # (10 annotations of a kind, 4 KB each, are kept)
-            text = "\n".join(lines).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-            print(f"::{'error' if failed else 'notice'} title=RustyFiles' save window::{text}", flush=True)
+        report("the end")
+
+
+def show(name: str, pictures: Path) -> None:
+    """A picture in ten annotations of 4 KB: nothing else can be fetched from a job without its log."""
+    import base64
+
+    text = base64.b64encode((pictures / f"{name}.webp").read_bytes()).decode()
+    parts = [text[at:at + 3900] for at in range(0, len(text), 3900)]
+    print(f"{name}: {len(text)} characters")
+    for number, part in enumerate(parts[:10]):
+        print(f"::notice title=picture {name} {number + 1} of {len(parts)}::{part}", flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
-    sys.exit(1 if failed else 0)
+    if sys.argv[1] == "--picture":
+        show(sys.argv[2], Path(sys.argv[3]))
+        sys.exit()
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="pictures-")))
+    sys.stdout.flush()
+    os._exit(1 if failed else 0)                                 # (the program's threads would keep this one alive)

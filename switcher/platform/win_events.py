@@ -2,7 +2,8 @@
 
 A dialog is a "Save As" one when it is a standard dialog (class #32770) with a file browser in it
 (the shell view) and a title about saving or exporting.  "Save changes?" message boxes have no file
-browser, so they are left alone.
+browser, so they are left alone.  RustyFiles can draw a window of its own in its place
+(win_rustyfiles_save.py tells it).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import threading
 from ctypes import wintypes
 from typing import Callable
 
+from ..rustyfiles import WINDOW_CLASSES
 from .dialogs import is_save_dialog
 
 log = logging.getLogger(__name__)
@@ -109,8 +111,17 @@ def has_file_browser(hwnd) -> bool:
     return bool(found)
 
 
+def is_save_window(hwnd) -> bool:
+    """A file is saved in it, whoever draws it: Windows, or RustyFiles in its place."""
+    from .win_rustyfiles_save import saves
+
+    return looks_like_save(hwnd) and has_file_browser(hwnd) or saves(hwnd)
+
+
 class SaveDialogWatcher:
     TRIES = 25  # looks, 0.3 s apart: a slow PC may take seconds to fill a dialog in
+    DRAWN_TRIES = 6  # RustyFiles tells what its window is for as soon as it is there
+
     def __init__(self, on_save_dialog: Callable[[int], None], on_foreground: Callable[[int], None] | None = None):
         self._on_save_dialog = on_save_dialog
         self._on_foreground = on_foreground
@@ -157,16 +168,17 @@ class SaveDialogWatcher:
             hwnd = int(hwnd)
             if event == EVENT_SYSTEM_FOREGROUND and self._on_foreground is not None:
                 self._on_foreground(hwnd)
-            if _class(hwnd) == "#32770" and hwnd not in self._seen and hwnd not in self._pending:
+            tries = {"#32770": self.TRIES, **dict.fromkeys(WINDOW_CLASSES, self.DRAWN_TRIES)}.get(_class(hwnd))
+            if tries and hwnd not in self._seen and hwnd not in self._pending:
                 self._pending.add(hwnd)
-                self._check(hwnd, tries=self.TRIES)
+                self._check(hwnd, tries)
         except Exception:
             log.exception("save dialog check failed")
 
     def _check(self, hwnd: int, tries: int) -> None:
         """A dialog may get its title and its file browser a while after it shows up: look again."""
         try:
-            if looks_like_save(hwnd) and has_file_browser(hwnd):
+            if is_save_window(hwnd):
                 self._pending.discard(hwnd)
                 self._seen = (self._seen + [hwnd])[-20:]  # once per dialog: the user may switch back
                 log.info("a save dialog opened: %r, buttons %r", _title(hwnd), button_texts(hwnd)[:6])

@@ -432,10 +432,10 @@ class WindowsBackend(BaseBackend):
             log.exception("could not watch for save dialogs")
 
     def in_save_dialog(self) -> bool:
-        from .win_events import has_file_browser, looks_like_save
+        from .win_events import is_save_window
 
         hwnd = user32.GetForegroundWindow()
-        return bool(hwnd) and looks_like_save(hwnd) and has_file_browser(hwnd)
+        return bool(hwnd) and is_save_window(hwnd)
 
     def one_line(self) -> bool:
         from .win_lists import one_line

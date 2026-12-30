@@ -1,3 +1,4 @@
+import contextlib
 import sys
 import threading
 import time
@@ -561,6 +562,15 @@ class FakeDialogs:
 
     def folder(self, hwnd):
         return self.folders.get(hwnd)
+
+    def tells_its_folder(self, hwnd):
+        return True
+
+    def name_there(self, hwnd):
+        return self.folders[hwnd][1] if hwnd in self.folders else None
+
+    def turn(self, hwnd):
+        return contextlib.nullcontext()
 
     def make_folder(self, path):
         if self.fail:

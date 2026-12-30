@@ -151,6 +151,7 @@ class Geometry:
     after_x: int | None       # where that row is free, right after «Новая папка»
     scale: float = 1.0        # the dialog's DPI / 96
     color: str | None = None  # the row's background, for the panel to blend in
+    reserve: int | None = None  # what is not free at the row's right end; None: the view buttons of Windows' dialog
 
 
 @dataclass(frozen=True)
@@ -233,7 +234,7 @@ def ink_end(pixels: list[int], width: int, scale: float) -> int | None:
 
 
 def place_bar(dialog: Rect, row: Rect | None, after_x: int | None, size: tuple[int, int], place: str,
-              scale: float = 1.0, screen_top: int = 0) -> tuple[int, int, str]:
+              scale: float = 1.0, screen_top: int = 0, reserve: int | None = None) -> tuple[int, int, str]:
     """Top-left corner of the panel and where it ended up ("inside" or "above").
 
     "inside": in the row of «Упорядочить» and «Новая папка», right after them, when it fits
@@ -242,7 +243,8 @@ def place_bar(dialog: Rect, row: Rect | None, after_x: int | None, size: tuple[i
     width, height = size
     if place == "inside" and row is not None and after_x is not None:
         _, top, right, bottom = row
-        reserve = int(110 * scale)  # the view and help buttons at the right end of the row
+        if reserve is None:
+            reserve = int(110 * scale)  # the view and help buttons at the right end of the row
         x = after_x
         if x + width <= right - reserve and bottom - top >= height * 0.7:
             return x, top + max(0, (bottom - top - height) // 2), "inside"

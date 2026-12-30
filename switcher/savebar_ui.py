@@ -2,8 +2,8 @@
 
 It lives on the Tk thread and looks at the foreground window a few times a second.  The work of a
 button (copy the name, create "PDF", open it) runs on a thread of its own, so the panel never
-waits on a slow network folder.  ``system`` is the Windows side (platform/win_savebar.py); tests
-give a fake one.
+waits on a slow network folder.  ``system`` is the Windows side (platform/win_savebar.py for the
+dialogs of Windows, platform/win_rustyfiles_save.py for the one RustyFiles draws); tests give a fake one.
 """
 
 from __future__ import annotations
@@ -63,9 +63,9 @@ class SaveBarPanel:
 
     def __init__(self, root, app, system=None):
         if system is None:
-            from .platform.win_savebar import WindowsSaveDialogs
+            from .platform.win_rustyfiles_save import SaveDialogs
 
-            system = WindowsSaveDialogs()
+            system = SaveDialogs()
         self.root, self.app, self.system = root, app, system
         self.window: tk.Toplevel | None = None
         self.hwnd = 0                     # the panel's own window
@@ -124,7 +124,8 @@ class SaveBarPanel:
             return
         self._build(buttons, geometry, front)
         after = None if geometry.after_x is None else geometry.after_x + round(max(0, config.gap) * geometry.scale)
-        x, y, self.where = place_bar(geometry.dialog, geometry.row, after, self.size, config.place, geometry.scale)
+        x, y, self.where = place_bar(geometry.dialog, geometry.row, after, self.size, config.place, geometry.scale,
+                                     reserve=geometry.reserve)
         self._show(front, x, y)
 
     def _is_save_dialog(self, hwnd: int) -> bool:
@@ -279,9 +280,8 @@ class SaveBarPanel:
         if button.action == NEW_FOLDER:
             text = "Создаст новую папку здесь — останется ввести её имя"
         else:
-            found = self.system.folder(self.dialog)
-            what = button.text(plan(found[0], found[1], False).name) if found else None
-            text = f"Скопирует: {what}" if what else "Папка не определилась"
+            name = self.system.name_there(self.dialog)
+            text = f"Скопирует: {button.text(name)}" if name else "Папка не определилась"
         if self.tip is None:
             self.tip = self._popup("Switcher — подсказка")
             self.tip_label = tk.Label(self.tip, justify="left", padx=8, pady=4, borderwidth=1, relief="solid",
@@ -321,6 +321,10 @@ class SaveBarPanel:
     def run(self, button: Button, dialog: int) -> str | None:
         """Copy what the button makes of the dialog's folder; then make "PDF" there and open it.
         Returns what was copied (None: nothing)."""
+        with self.system.turn(dialog):
+            return self._run(button, dialog)
+
+    def _run(self, button: Button, dialog: int) -> str | None:
         config = self.app.config.save_bar
         notify = self.app.backend.notify
         try:
@@ -362,9 +366,10 @@ class SaveBarPanel:
 
     def _new_folder(self, dialog: int) -> str | None:
         """The dialog's own «Новая папка»: a folder appears and its name is ready to be typed.
-        Returns the new folder's name ("" when it can't be seen: not a folder on a disk)."""
+        Returns the new folder's name ("" when it can't be seen: not a folder on a disk, or the one
+        RustyFiles draws, which says itself what it could not do)."""
         notify = self.app.backend.notify
-        found = self.system.folder(dialog)
+        found = self.system.folder(dialog) if self.system.tells_its_folder(dialog) else None
         before = self.system.subfolders(found[0]) if found else set()
         if not self.system.new_folder(dialog):
             notify("Не получилось создать новую папку в окне сохранения.")

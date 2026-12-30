@@ -62,6 +62,11 @@ def folder(answer: str, hwnd: int) -> str | None:
     return plain(tab["path"]) if tab and tab.get("kind") == "folder" and tab.get("path") else None
 
 
+def shown(title: str) -> str:
+    """The folder open in a window by its title, «AKVAREL     4 pl - rustyfiles» (its settings can leave its name out)."""
+    return title.removesuffix(f" - {NAME}")
+
+
 def plain(path: str) -> str:
     """A path without the prefix of long ones: ``\\\\?\\UNC\\server\\…`` → ``\\\\server\\…``."""
     if path.startswith("\\\\?\\UNC\\"):

@@ -8,6 +8,7 @@ and the folder tree / file list, and the two buttons' width is measured from the
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import functools
 import logging
@@ -16,7 +17,7 @@ import time
 import uuid
 from ctypes import wintypes
 
-from ..savebar import Geometry, Rect, folder_from_address, ink_end, settled_ink
+from ..savebar import Geometry, Rect, folder_from_address, ink_end, plan, settled_ink
 from .win_events import has_file_browser, looks_like_save
 
 log = logging.getLogger(__name__)
@@ -465,6 +466,19 @@ class WindowsSaveDialogs:
         if address is None:
             return None
         return folder_from_address(get_text(address), known_folders())
+
+    def tells_its_folder(self, hwnd: int) -> bool:
+        """``folder`` only looks: no key is pressed for it, and the clipboard is left alone."""
+        return True
+
+    def name_there(self, hwnd: int) -> str | None:
+        """The name the buttons will copy, for their tips."""
+        found = self.folder(hwnd)
+        return plan(*found, False).name if found else None
+
+    def turn(self, hwnd: int) -> contextlib.AbstractContextManager:
+        """Held while a button works in that window."""
+        return contextlib.nullcontext()
 
     def make_folder(self, path: str) -> None:
         try:

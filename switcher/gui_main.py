@@ -218,8 +218,10 @@ def selftest(report: str | None = None) -> int:
 
     def save_bar():
         from . import savebar_dialogs, savebar_ui  # noqa: F401  (imported on demand)
+        from .platform import win_rustyfiles_save
         from .platform.win_savebar import known_folders
 
+        assert win_rustyfiles_save._asker.do(lambda automation: True, 20), "UI Automation does not start"
         return f"известных папок Windows: {len(known_folders())}"
 
     def corel_docker():

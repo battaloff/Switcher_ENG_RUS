@@ -1,9 +1,10 @@
 name: RustyFiles
 
 # The real RustyFiles, the file manager the shop uses beside Explorer: F9 and F8 in it (tools/windows_rustyfiles_check.py),
-# a name typed into its list in the wrong layout (tools/windows_list_check.py), the save windows of other programs while it
-# draws them (tools/windows_rustyfiles_save_check.py).  Not a step of the build: a download of another project must not
-# hold a release up.  It runs only when its own files change, and that program gets no token of this repository.
+# a name typed into its list in the wrong layout (tools/windows_list_check.py), the panel «Сохранить как» in the save windows
+# of other programs while it draws them (tools/windows_rustyfiles_save_check.py, with pictures in annotations: a job's files
+# can't be fetched without an account).  Not a step of the build: a download of another project must not hold a release up.
+# It runs only when its own files change, and that program gets no token of this repository.
 on:
   push:
     paths:
@@ -20,6 +21,12 @@ on:
       - "switcher/platform/win_explorer.py"
       - "switcher/platform/win_events.py"
       - "switcher/platform/win_savebar.py"
+      - "switcher/platform/win_rustyfiles_save.py"
+      - "switcher/platform/win_uia.py"
+      - "switcher/platform/win_clipboard.py"
+      - "switcher/rustyfiles_save.py"
+      - "switcher/savebar.py"
+      - "switcher/savebar_ui.py"
 
 permissions:
   contents: read
@@ -30,12 +37,14 @@ env:
 
 jobs:
   rustyfiles:
+    name: ${{ matrix.check }} (${{ matrix.windows }})
     runs-on: ${{ matrix.windows }}
     timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:  # what depends on the moment does not show every time; the older one has Explorer without tabs
         windows: [windows-latest, windows-2025, windows-2022]
+        check: [keys, save windows]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,20 +58,28 @@ jobs:
         run: |
           curl.exe -fsSL --retry 3 -o rf.zip https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Portable.zip
           Expand-Archive rf.zip -DestinationPath "$env:RUNNER_TEMP\rf"
+          "::notice title=RustyFiles::version $((Get-Item "$env:RUNNER_TEMP\rf\current\rustyfiles.exe").VersionInfo.FileVersion)"
       - name: F9 and F8 in RustyFiles
+        if: matrix.check == 'keys'
         shell: pwsh
         timeout-minutes: 6
-        run: |
-          $program = Get-Item "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
-          "::notice title=RustyFiles::version $($program.VersionInfo.FileVersion)"
-          python tools/windows_rustyfiles_check.py $program.FullName "$env:RUNNER_TEMP\pictures"
+        run: python tools/windows_rustyfiles_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe" "$env:RUNNER_TEMP\pictures"
       - name: Names typed into lists
-        if: success() || failure()
+        if: (success() || failure()) && matrix.check == 'keys'
         shell: pwsh
         timeout-minutes: 6
         run: python tools/windows_list_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
       - name: Save windows of other programs
-        if: success() || failure()
+        if: matrix.check == 'save windows'
         shell: pwsh
-        timeout-minutes: 4
-        run: python tools/windows_rustyfiles_save_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
+        timeout-minutes: 10
+        run: python tools/windows_rustyfiles_save_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe" "$env:RUNNER_TEMP\save"
+      - name: "Picture: the panel over the window"
+        if: (success() || failure()) && matrix.check == 'save windows' && matrix.windows == 'windows-latest'
+        run: python tools/windows_rustyfiles_save_check.py --picture usual "${{ runner.temp }}/save"
+      - name: "Picture: … in its lowest row"
+        if: (success() || failure()) && matrix.check == 'save windows' && matrix.windows == 'windows-latest'
+        run: python tools/windows_rustyfiles_save_check.py --picture wide "${{ runner.temp }}/save"
+      - name: "Picture: … after «Новая папка»"
+        if: (success() || failure()) && matrix.check == 'save windows' && matrix.windows == 'windows-latest'
+        run: python tools/windows_rustyfiles_save_check.py --picture "new folder" "${{ runner.temp }}/save"
