@@ -1,0 +1,222 @@
+"""The panel's buttons in the save window RustyFiles draws, pressed at random moments: the window hangs, the user clicks, types,
+saves, opens another folder, goes to another window and comes back.  Whatever happens, nothing is saved by itself, the question
+«… уже есть. Заменить?» gets no yes, no key goes to another window, and the file has the name the user has given it.
+
+It found a name lost up to the first build of 0.9.18: a hanging window took our click on the name box before Shift+Tab.
+
+    python tests/test_rustyfiles_save_random.py 1 60        from seed 1 on, for 60 seconds
+"""
+
+import ntpath
+import random
+import sys
+import time
+
+from test_rustyfiles_save import ORDER, Window, its
+
+from switcher import savebar
+
+DAY, PDF = ntpath.dirname(ORDER), ORDER + r"\PDF"
+
+
+class Busy(Window):
+    """A window takes what comes to it in this order: questions of other programs, posted messages (our clicks), then keys and
+    the user's mouse.  While it hangs it takes nothing, and answers nothing."""
+
+    def __init__(self, rng):
+        super().__init__(at=rng.choice((ORDER, ORDER, PDF)), name=rng.choice(("maket.pdf", "a.pdf")),
+                         folders=(DAY, ORDER, PDF), files=("a.pdf", "b.pdf"))
+        self.rng, self.right_name, self.held = rng, self.name, rng.choice((0, 0, 0.1, 0.3))
+        self.selected = self.touched = True                # the name offered; Tab into the list selects a file
+        self.gone = False                                  # the user has saved the file, the window is closed
+        self.ours = self.clipboard
+        self.asked, self.posted, self.keyboard = [], [], []
+        self.hangs = []
+        for _ in range(rng.choice((0, 0, 1, 1, 2, 3))):
+            begins = rng.uniform(0, 1.2)
+            self.hangs.append((begins, begins + rng.choice((0.02, 0.06, 0.15, 0.4, 0.8, 1.5)) * rng.uniform(0.5, 1.5)))
+        clicks = [self.picks_a_file, self.clicks_the_name, self.clicks_beside, self.opens_pdf, self.goes_up, self.saves]
+        self.acts = []
+        for _ in range(rng.choice((0, 1, 1, 1, 2, 3))):
+            act = rng.choice([*clicks, self.clicks_the_name, self.types, self.types, None])
+            self._at(rng.uniform(0, 1.5), self.goes_away if act is None else lambda act=act: self._user(act))
+
+    # -- the clock
+    def _at(self, when, act):
+        self.acts.append((when, act))
+        self.acts.sort(key=lambda planned: planned[0])
+
+    def _free(self, when):
+        """The first moment from ``when`` on in which it does not hang."""
+        while later := [ends for begins, ends in self.hangs if begins <= when < ends]:
+            when = max(later)
+        return when
+
+    def sleep(self, seconds):
+        end = self.now + seconds
+        while True:
+            waits = [queue[0][0] for queue in (self.asked, self.posted, self.keyboard) if queue]
+            moments = [when for when, _ in self.acts[:1]] + ([self._free(max(self.now, min(waits)))] if waits else [])
+            if not moments or min(moments) > end:
+                self.now = end
+                return
+            self.now = max(self.now, min(moments))
+            while self.acts and self.acts[0][0] <= self.now:
+                self.acts.pop(0)[1]()
+            self._take()
+
+    def _take(self):
+        while self._free(self.now) == self.now:
+            queue = next((queue for queue in (self.asked, self.posted, self.keyboard) if queue and queue[0][0] <= self.now), None)
+            if queue is None:
+                return
+            _, effect = queue.pop(0)
+            if not self.gone:
+                effect()
+
+    def _comes(self, queue, effect):
+        queue.append((self.now + self.rng.choice((0.0005, 0.001, 0.003, 0.008)), effect))
+
+    def _answers(self, seconds):
+        self.sleep(min(seconds, self._free(self.now) - self.now))
+        return self._free(self.now) == self.now
+
+    # -- the user
+    def _user(self, act):
+        if self.front:
+            self.click = self.click or act != self.types   # (Windows knows of a click at once)
+            self._comes(self.keyboard, lambda: self.focus == "question" or act())
+
+    def picks_a_file(self):
+        self.focus, self.name = "list", self.rng.choice(self.files)
+        self.right_name = self.name
+
+    def clicks_the_name(self):
+        self.focus, self.caret, self.selected = "name", self.rng.randrange(len(self.name) + 1), False
+
+    def clicks_beside(self):
+        Window.click_beside(self)
+
+    def types(self):
+        if self.focus in ("name", "address"):
+            self._gets("z")
+            self.right_name = self.name
+
+    def opens_pdf(self):
+        if self.at == ORDER:
+            self.at, self.focus = PDF, "list"
+
+    def goes_up(self):
+        if self.at != DAY:
+            self.at, self.focus = ntpath.dirname(self.at), "list"
+
+    def goes_away(self):
+        self.front = False
+        self._at(self.now + self.rng.uniform(0.05, 1), self.comes_back)
+
+    def comes_back(self):
+        self.front = not self.gone
+
+    def saves(self):
+        if self.name not in self.files or self.at != PDF:
+            self.front, self.gone = False, True
+            return
+        self.hangs.append((self.now, self.now + self.rng.choice((0, 0.02, 0.1, 0.3))))   # (it looks on the disk itself)
+        self.ask()
+        self._at(self.now + self.rng.uniform(0.3, 1.5), self.says_no)
+
+    def says_no(self):
+        self._comes(self.keyboard, lambda: self.focus == "question" and setattr(self, "focus", "name"))
+
+    # -- what SaveWindow does with it
+    def in_a_text(self):
+        return self._answers(0.1) and self.focus in ("name", "address", "new folder")
+
+    def let_go(self, seconds):
+        self.sleep(self.held)
+        self.held = 0
+        return True
+
+    def press(self, *combo):
+        assert self.front, "a key went to another window"
+        self._comes(self.keyboard, getattr(self, "_" + "_".join(combo)))
+
+    def type(self, text):
+        assert self.front, "characters went to another window"
+        self._comes(self.keyboard, lambda: self.focus in ("name", "address") and self._gets(text))
+
+    def click_name_box(self):
+        self._answers(0.7)
+        self._comes(self.posted, lambda: Window.click_name_box(self))
+
+    def click_beside(self):
+        self._answers(0.7)
+        self._comes(self.posted, lambda: Window.click_beside(self))
+
+    def file_name(self):
+        return self.told if self._answers(0.7) else None
+
+    def set_file_name(self, text):
+        self._comes(self.asked, lambda: Window.set_file_name(self, text))
+        self._answers(1)
+
+    def copy(self):
+        self.before, self.came, self.ours = self.clipboard, False, self.clipboard
+        self.press("ctrl", "c")
+        for _ in range(30):
+            self.sleep(0.015)
+            if self.came:
+                self.ours = self.clipboard
+                return self.clipboard
+        return None
+
+    def put_back(self):
+        if self.clipboard == self.ours:                    # (what is newer stays)
+            super().put_back()
+
+    def _shift_tab(self):
+        assert self.focus != "new folder", f"the name of another folder is changed: {self.focus}"
+        if self.focus != "question":                       # (there it goes on to «Отмена»: no harm)
+            super()._shift_tab()
+
+    def _ctrl_shift_n(self):
+        super()._ctrl_shift_n()
+        if self.focus == "list":
+            self.focus = "new folder"                      # the box for its name
+
+
+def press_buttons(seed):
+    """What SaveBarPanel does for «PANCH», «Копировать имя папки» without "PDF", and «Новая папка»."""
+    rng = random.Random(seed)
+    window, copied, folders = Busy(rng), None, 0
+    panel = its(window)
+    for _ in range(rng.choice((1, 1, 1, 2, 3))):
+        button = rng.choice(("PANCH", "PANCH", "PANCH", "name", "new folder"))
+        if button == "new folder":
+            folders += panel.new_folder()
+        elif found := panel.folder():
+            what = savebar.plan(*found, button == "PANCH")
+            window.clipboard = copied = f"{what.name} {button}"
+            if not what.go_to or panel.go_into(what.go_to):
+                panel.caret_to_start()
+        window.sleep(rng.choice((0, 0.01, 0.3)))
+    window.sleep(10)                                       # what is late comes now
+    assert not window.saved, f"seed {seed}: saved by itself, {window.saved}"
+    assert window.name == window.right_name, f"seed {seed}: the name is {window.name}, not {window.right_name}"
+    assert len(window.made) <= folders, f"seed {seed}: {len(window.made)} folders made, {folders} asked for"
+    if not window.hangs:                                   # (one that hangs may copy the path after we have given it up)
+        assert window.clipboard == (copied or "было"), f"seed {seed}: the clipboard has {window.clipboard}"
+
+
+def test_random_moments():
+    for seed in range(4000):
+        press_buttons(seed)
+
+
+if __name__ == "__main__":
+    first, seconds = int(sys.argv[1]), float(sys.argv[2])
+    seed, end = first, time.monotonic() + seconds
+    while time.monotonic() < end:
+        press_buttons(seed)
+        seed += 1
+    print(f"{seed - first} presses, nothing wrong")

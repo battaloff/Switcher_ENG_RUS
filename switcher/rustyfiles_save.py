@@ -2,8 +2,9 @@
 on, and what the panel «Сохранить как» does in it.
 
 Windows' own window is made of controls that can be asked and told.  This one is drawn whole.  It tells other programs what
-it was opened for, the file name, and where its name box and its «Сохранить» are (``Seen``); its title is the open folder's
-name.  The rest goes by its own keys, as a person would press them, and a wrong one is dear there:
+it was opened for, the file name (still the old one when a file selected in the list has taken its place), and where its name
+box and its «Сохранить» are (``Seen``); its title is the open folder's name.  The rest goes by its own keys, as a person would
+press them, and a wrong one is dear there:
 
 - Enter saves the file, in the name box and in the list of files; Esc closes the window.  So Esc is never pressed, and Enter
   only with Ctrl: the same in the address box, nothing in the list.  Before it the name box is looked at: had it taken what
@@ -111,6 +112,7 @@ class SaveWindow:
     def folder(self) -> tuple[str, str] | None:
         """The open folder: (path, name); its path is in the clipboard then, for the name to take its place.  None: no folder
         of a disk or a share, or the window does not answer."""
+        self._forget_clicks()                      # (the button itself; not the ones made while the keys are let go)
         if not self.keys.let_go(LET_GO):
             return None
         for _ in range(2):
@@ -119,6 +121,7 @@ class SaveWindow:
                 self._read = title, path
                 return path, ntpath.basename(path) or path
             self.keys.put_back()
+            self._forget_clicks()                  # once more
         return None
 
     def _user_clicked(self) -> bool:
@@ -144,13 +147,16 @@ class SaveWindow:
         return self.keys.in_front()
 
     def _address(self) -> str | None:
-        self._forget_clicks()                      # (the button itself)
         if not self._open_address_box():
             return None
         text = self.keys.copy() or ""
-        if not self._user_clicked():               # (that closes the box, and from the name box this would go into the list)
-            self._in_name_box = self._press("shift", "tab")
         found = folder_from_address(rustyfiles.plain(text), {})
+        if self._user_clicked():                   # (that closes the box, and from the name box Shift+Tab would go into the list)
+            pass
+        elif found:
+            self._in_name_box = self._press("shift", "tab")
+        else:                                      # maybe not the address box: its question took Ctrl+L, and Esc has closed it
+            self.keys.click_name_box()
         if found and self.keys.is_folder(found[0]):
             return found[0]
         log.info("save bar: RustyFiles: no folder in its address box: %.200r", text)
@@ -166,6 +172,7 @@ class SaveWindow:
             if not self.keys.let_go(max(0.0, end - self._clock())) or self._clock() > end:
                 break
             if at is None:                         # not read yet, or the last try did not help: where is it?
+                self._forget_clicks()
                 at = self._address()
                 self.keys.put_back()               # (the name for the user is there)
             if at and _same(at, folder):           # its tab has a name of its own, and the title is that
@@ -192,7 +199,7 @@ class SaveWindow:
             return False
         if text in now and text not in before:
             log.info("save bar: RustyFiles: the name box took what was typed: %r, was %r", now, before)
-            self.keys.set_file_name(before)
+            self.keys.set_file_name(now.replace(text, "", 1) or before)      # (``before`` may be an old one)
             return False
         return self.keys.in_a_text() and not self._user_clicked() and self._press("ctrl", "enter")
 

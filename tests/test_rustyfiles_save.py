@@ -18,6 +18,7 @@ class Window:
     def __init__(self, at=ORDER, name=NAME, folders=(ORDER, ORDER + r"\PDF"), files=("a.pdf",), clipboard="было"):
         self.at, self.folders, self.files, self.called = at, set(folders), files, None
         self.name, self.address, self.focus = name, "", "name"
+        self.told = name                                   # to other programs: not the name of a file selected in the list
         self.caret, self.selected = len(name), False       # of the text with the keyboard
         self.saved, self.closed, self.made = [], False, []
         self.clipboard, self.before = clipboard, None
@@ -74,10 +75,10 @@ class Window:
         if self.mute:
             self.mute -= 1
             return None
-        return self.name
+        return self.told
 
     def set_file_name(self, text):
-        self.name = text
+        self.name = self.told = text
 
     def copy(self):
         self.before, self.came = self.clipboard, False
@@ -98,11 +99,15 @@ class Window:
         assert self.front, "characters went to another window"
         self.pressed.append(text)
         if self.in_a_text():                               # (its list hears no characters that are not keys)
-            old = getattr(self, self.focus)
-            new = text if self.selected else old[:self.caret] + text + old[self.caret:]
-            setattr(self, self.focus, new)
-            self.caret, self.selected = self.caret + len(text), False
+            self._gets(text)
         self.happens.pop(text, lambda: None)()
+
+    def _gets(self, text):
+        old, at = getattr(self, self.focus), 0 if self.selected else self.caret
+        setattr(self, self.focus, text if self.selected else old[:at] + text + old[at:])
+        self.caret, self.selected = at + len(text), False
+        if self.focus == "name":
+            self.told = self.name
 
     # -- its keys
     def _ctrl_l(self):
@@ -117,7 +122,7 @@ class Window:
         self.focus, self.address, self.selected = "address", "" if self.at == "Главная" else self.at, True
 
     def _ctrl_c(self):
-        if self.selected and self.in_a_text() and getattr(self, self.focus):
+        if self.selected and self.focus in ("name", "address") and getattr(self, self.focus):
             self.clipboard, self.came = getattr(self, self.focus), True
 
     def _shift_tab(self):
@@ -342,6 +347,72 @@ def test_nothing_is_pressed_into_the_question_whether_to_replace_a_file():
     panel.caret_to_start()
     assert set(window.pressed) == {"ctrl+l"} and unharmed(window) and not window.made and window.now < 3
     assert window.clipboard == "было" and window.focus == "question"
+
+
+@pytest.mark.parametrize("selected", [True, False])
+@pytest.mark.parametrize("at", [ORDER, ORDER + r"\PDF"])
+def test_a_no_to_that_question_while_a_button_is_at_work(at, selected):
+    """The question takes Ctrl+L, Esc closes it, and the keyboard is in the name box, not in the address box: Shift+Tab from
+    there went on into the list, and the first file's name took the place of the typed one."""
+    window = Window(at=at)
+    window.touched, window.selected = True, selected
+    window.ask()
+    window.happens["ctrl+l"] = lambda: setattr(window, "focus", "name")
+    panel = its(window)
+    assert panel.folder() == (at, ntpath.basename(at)) and unharmed(window)
+    window.clipboard = "имя"                               # the button has copied it by now
+    if at == ORDER:
+        assert panel.go_into(ORDER + r"\PDF")
+    panel.caret_to_start()
+    assert window.at == ORDER + r"\PDF" and unharmed(window)
+    assert (window.focus, window.caret, window.selected) == ("name", 0, False) and window.clipboard == "имя"
+
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_the_name_of_a_file_picked_in_the_list_is_not_lost(selected):
+    """The window goes on telling the old one: when the name box takes «PDF\\», what is left of its text is the name."""
+    window = Window(name="другой.pdf")
+    window.told, window.selected = "другой.pdf" if selected else NAME, selected
+    panel = its(window)
+    panel.folder()
+    window.happens["ctrl+l"] = lambda: (setattr(window, "focus", "name"), setattr(window, "selected", selected))   # (Enter, Esc)
+    assert panel.go_into(ORDER + r"\PDF") and window.pressed.count("PDF\\") == 2
+    assert window.at == ORDER + r"\PDF" and unharmed(window, "другой.pdf")
+
+
+def test_the_address_box_is_not_left_open_after_a_click():
+    window = Window()
+    window.click = True                                    # on the button itself
+    panel = its(window)
+    panel.folder()
+    assert window.pressed == ["ctrl+l", "ctrl+c", "shift+tab"] and window.focus == "name"
+    window = Window()                                      # in the list, before the path was copied
+
+    def clicks():
+        window.focus, window.click, window.selected = "list", True, False
+
+    window.happens["ctrl+l"] = clicks
+    panel = its(window)
+    assert panel.folder() == (ORDER, "AKVAREL тест     4 pl")
+    assert window.pressed == ["ctrl+l", "ctrl+l", "ctrl+c", "shift+tab"] and window.focus == "name" and unharmed(window)
+
+
+def test_a_click_while_the_keys_of_the_hotkey_are_let_go():
+    """On «Сохранить», say: its question may come only when the disk has answered."""
+    window = Window()
+
+    def let_go(seconds):
+        window.click = window.touched = True
+        return True
+
+    window.let_go = let_go
+    panel = its(window)
+    assert panel.folder() == (ORDER, "AKVAREL тест     4 pl")
+    assert "shift+tab" not in window.pressed and unharmed(window)
+    window.let_go = lambda seconds: True
+    assert panel.go_into(ORDER + r"\PDF") and window.pressed.count("PDF\\") == 1
+    panel.caret_to_start()
+    assert window.focus == "name" and window.at == ORDER + r"\PDF" and unharmed(window)
 
 
 @pytest.mark.parametrize("press", ["ctrl+l", "PDF\\"])

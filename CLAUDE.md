@@ -188,6 +188,8 @@ Ctrl+C read the folder, «PDF\» typed there and Ctrl+Enter open it — and `pla
 side and `SaveDialogs`, which gives the panel either kind of window. What the window is for, the file's name and the places of
 the name box and «Сохранить» come through UI Automation (`platform/win_uia.py`, ctypes, on a thread of its own: neither the
 panel nor the keyboard hook may wait for a busy program); an ordinary window of RustyFiles is never asked that way.
+`tests/test_rustyfiles_save_random.py` plays a window that hangs and a hasty user against the buttons: it found file names lost
+in ways nobody had thought of, so run it longer after a change there (`python tests/test_rustyfiles_save_random.py 1 60`).
 
 **«Подсчёт пластин».** F8 / Shift+F8 on order folders in Explorer or RustyFiles (`ctp_ui.CrmKeys._count`, `ctp_plates`):
 the plates by the names of the PDFs, written into the folder's name. The rules are the user's own AutoHotkey v1 script,
