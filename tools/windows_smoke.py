@@ -122,16 +122,37 @@ class Lost(Exception):
     """The check can't go on safely: stop it rather than press keys into the wrong window."""
 
 
+class Pulse:
+    """A process of its own that writes down when it was not run for a while: the whole machine stood still then."""
+
+    CODE = ("import time\nlast = time.time()\nwhile True:\n    time.sleep(0.01)\n    now = time.time()\n"
+            "    if now - last > 0.15:\n        print(last, now, flush=True)\n    last = now\n")
+
+    def __init__(self):
+        self._process = subprocess.Popen([sys.executable, "-c", self.CODE], stdout=subprocess.PIPE, text=True)
+
+    def stops(self) -> list[tuple[float, float]]:
+        self._process.kill()
+        return [tuple(float(moment) for moment in line.split()) for line in self._process.communicate()[0].splitlines()
+                if len(line.split()) == 2]
+
+
 class GuardedUser:
     """The pynput keyboard, pressing a key only while a window of Notepad (or of this check) is in front.
 
     Keys typed into whatever else got in front do real harm: the CI machine's own terminal took them
     once (a question the check failed to close left it typing blind) and the whole job froze until
     its time ran out, with nothing left to read.
+
+    Windows waits for a keyboard hook 0.3 s (LowLevelHooksTimeout), then the key goes on without it.  Once Switcher
+    heard 156 of the usual 158 presses, and «привет» was a word without its first letter to it.  Pressing a key takes
+    as long as Windows waits for the hook, so a key it did not wait for is seen here (``unheard``).
     """
 
     def __init__(self, user, pids, restore):
         self._user, self._pids, self._restore = user, set(pids), restore
+        self.slowest = 0.0
+        self.unheard: list[tuple[float, float, str]] = []    # (when, how long it took, the key)
 
     @staticmethod
     def _front():
@@ -152,7 +173,12 @@ class GuardedUser:
                 raise Lost(f"{class_name(hwnd) if hwnd else None!r} (process {pid}) is in front, not Notepad: "
                            f"no key is pressed into it")
             note("Foreground", f"{was!r} was in front; Notepad is back")
+        at, began = time.time(), time.perf_counter()
         self._user.press(key)
+        took = time.perf_counter() - began
+        self.slowest = max(self.slowest, took)
+        if took > 0.25:
+            self.unheard.append((at, took, str(key)))
 
     def release(self, key) -> None:
         self._user.release(key)  # always: a key must not stay held
@@ -537,6 +563,7 @@ def check_save_bar(app, dialog, user, Key, KeyCode, results):
 
 
 HANG_AFTER = 6 * 60  # seconds: the whole check takes two or three minutes; ci_notepad_check.ps1 stops it at 8
+UNHEARD = 3  # the exit code when something failed and a key had passed the hook by: the run proves nothing
 
 
 def report_hang() -> None:
@@ -589,7 +616,7 @@ def main() -> int:
     runner = threading.Thread(target=app.run, kwargs={"tray": False}, daemon=True)
     runner.start()
     time.sleep(2.0)
-    user = GuardedUser(Controller(), {notepad.pid, os.getpid()}, lambda: bring_to_front(hwnd))
+    user, pulse = GuardedUser(Controller(), {notepad.pid, os.getpid()}, lambda: bring_to_front(hwnd)), Pulse()
     vk_of = {code: vk for vk, code in _VK.items()}
     print("installed layouts:", sorted(app.backend._hkls))
 
@@ -1014,7 +1041,15 @@ def main() -> int:
         print(f"{'OK  ' if checked else 'FAIL'} AutoHotkey syntax check: good {good}, broken {bad}")
         results.append(checked)
 
+    stops = pulse.stops()
+    note("Hook", f"heard {app.backend.keys_seen} presses, the slowest took {user.slowest * 1000:.0f} ms; went past it: "
+         + (", ".join(f"{key} ({took * 1000:.0f} ms, the whole machine stood still: "
+                      f"{any(start - 0.1 < at + took and at < end + 0.1 for start, end in stops)})"
+                      for at, took, key in user.unheard) or "none")
+         + f"; the machine stood still {len(stops)} times, for up to {max([end - start for start, end in stops] or [0]):.2f} s")
     print("PASSED" if all(results) else "FAILED")
+    if not all(results) and user.unheard:
+        return UNHEARD
     return 0 if all(results) else 1
 
 

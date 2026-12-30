@@ -95,5 +95,10 @@ else {
 
 $code = Invoke-Limited "Notepad E2E" "python tools/windows_smoke.py" 480
 Get-Process -Name "notepad", "AutoHotkey*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if ($code -eq 3) {   # Windows gave a key to Notepad without waiting for the hook: a run like that proves nothing
+    Write-Host "::warning title=Notepad E2E::a key passed the keyboard hook by (see «Hook»): once more"
+    $code = Invoke-Limited "Notepad E2E again" "python tools/windows_smoke.py" 480
+    Get-Process -Name "notepad", "AutoHotkey*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 if ($code -ne 0) { exit 1 }
 exit 0

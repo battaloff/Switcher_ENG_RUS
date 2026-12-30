@@ -13,6 +13,7 @@ on:
       - "switcher/rustyfiles.py"
       - "switcher/platform/win_rustyfiles.py"
       - "tools/windows_list_check.py"
+      - "tools/windows_load_check.py"
       - "switcher/listsearch.py"
       - "switcher/platform/win_lists.py"
       - "switcher/platform/win_explorer.py"
@@ -47,6 +48,10 @@ jobs:
           Expand-Archive ahk.zip -DestinationPath "$env:RUNNER_TEMP\ahk"
           curl.exe -fsSL --retry 3 -o rf.zip https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Portable.zip
           Expand-Archive rf.zip -DestinationPath "$env:RUNNER_TEMP\rf"
+      - name: Keys on a busy computer (temporary)
+        continue-on-error: true
+        timeout-minutes: 4
+        run: python tools/windows_load_check.py
       - name: F9 in RustyFiles
         shell: pwsh
         timeout-minutes: 6
