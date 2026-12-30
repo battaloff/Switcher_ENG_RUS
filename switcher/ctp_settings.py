@@ -96,6 +96,12 @@ class CrmPage:
         self.var_key = tk.StringVar(value=key_of(c.hotkey))
         ctk.CTkOptionMenu(row, values=KEYS, variable=self.var_key, width=110, font=fonts["body"]).pack(side="right")
 
+        self.var_count = tk.BooleanVar(value=c.count_plates)
+        window._switch_row(card, self.var_count, "F8 считает пластины",
+                           "Пишет в имя папки заказа, сколько в ней пластин: «     9 pl». Работает в Проводнике и "
+                           "RustyFiles, можно на нескольких папках сразу. Скрипт AutoHotkey «Подсчёт пластин» больше не "
+                           "нужен. Shift+F8 — только показать подсчёт. CRM для этого не нужна, только основная папка CtP")
+
         card = window._card(page, "Папки")
         window._row(card, "Основные папки CtP", "По одной в строке: сетевая (\\\\сервер\\папка\\…) и, если "
                                                 "есть, та же папка на диске компьютера. Вносятся только папки "
@@ -280,6 +286,7 @@ class CrmPage:
             c.crm_password = protect(password)
         key = self.var_key.get().lower()
         c.hotkey, c.show_hotkey = f"<{key}>", f"<shift>+<{key}>"
+        c.count_plates = self.var_count.get()
         c.roots = parse_lines(self.roots.get("1.0", "end"))
         c.counter = self.var_counter.get().strip().replace("/", "\\")
         c.copy_names = self.var_copy_names.get()

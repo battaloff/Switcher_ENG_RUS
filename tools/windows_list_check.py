@@ -1,5 +1,6 @@
 """A folder's name typed in the wrong layout into a list of files (Windows): the list finds it, and never goes back.
 And a correction never goes where the word was not typed: into the next file's name or the next field of a form.
+And F8 («Подсчёт пластин») in Explorer.
 
     python tools/windows_list_check.py [RUSTYFILES.EXE]
 
@@ -7,7 +8,8 @@ The whole Switcher runs, and names are typed as keys: into Explorer's list, its 
 and a form in Edge; with the ``current\\rustyfiles.exe`` of an unpacked portable RustyFiles into its list and its rename
 box.  Up to 0.9.11 Switcher erased the letters with Backspace, which is «Назад» there; and after Tab in a rename box the
 next folder was renamed to the last word of the name before.  Every list is opened from its parent folder, so there is
-somewhere to go back to.
+somewhere to go back to.  F8 signs an order folder (made-up names) on this disk, on a network share and on a mapped
+drive, and F9 pressed right after it must get the folder under its new name.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from ctypes import wintypes
 from pathlib import Path
 
@@ -28,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["SWITCHER_HOME"] = tempfile.mkdtemp(prefix="switcher-lists-")
 os.environ["SWITCHER_ACCEPT_INJECTED"] = "1"                     # the keys of this check are injected
-RETURN, TAB, SHIFT, CONTROL, ESCAPE, F2 = 0x0D, 0x09, 0x10, 0x11, 0x1B, 0x71
+RETURN, TAB, SHIFT, CONTROL, ESCAPE, F2, F8, F9 = 0x0D, 0x09, 0x10, 0x11, 0x1B, 0x71, 0x77, 0x78
 EN_LAYOUT, RU_LAYOUT = "00000409", "00000419"
 RUSTYFILES_SETTINGS = """language = "ru-RU"
 auto_update = false
@@ -122,8 +125,8 @@ class User:
         time.sleep(1.2)                                          # and the letters typed before are forgotten
 
 
-def start_switcher() -> list[str]:
-    """The whole program, without its windows; the list gets every Backspace and text it sends."""
+def start_switcher() -> tuple[object, list[str]]:
+    """The whole program, without its windows, and a list that gets every Backspace and text it sends."""
     from switcher.app import App
     from switcher.config import Config
 
@@ -155,7 +158,7 @@ def start_switcher() -> list[str]:
     threading.Thread(target=app.run, kwargs={"tray": False}, daemon=True).start()
     time.sleep(3)
     say(f"     layouts: {sorted(app.backend._hkls)}")
-    return sent
+    return app, sent
 
 
 def folders() -> Path:
@@ -288,6 +291,66 @@ def explorer(user: User, sent: list[str], home: Path) -> None:
     check(bool(until(lambda: "Привет мир" in user.title(), 4)), f"Explorer: Enter opens it: {user.title()!r}")
 
 
+def plates(user: User, app, home: Path) -> None:
+    """F8 counts the plates of the selected order folder and signs it; F9 right after it gets the new name."""
+    from switcher.ctp_ui import CrmKeys
+    from switcher.platform import win_explorer
+
+    share, drive = f"orders{os.getpid()}", "Y:"
+    for command in (["net", "share", f"{share}={home}", f"/grant:{os.environ['USERNAME']},full"],
+                    ["net", "use", drive, rf"\\localhost\{share}"]):
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        say(f"     {' '.join(command[:2])}: {(done.stdout or done.stderr).strip()}")
+    day, one = Path("CtP", "2026", "ДЕКАБРЬ", "30.12.26"), "AKVAREL   (id_00042)"
+    for name in (one, "BETA print"):
+        (home / day / name / "PDF").mkdir(parents=True)
+        (home / day / name / "PDF" / "745-605_4_acme_box.pdf").write_bytes(b"%PDF-1.4\n")
+    app.config.ctp_crm.enabled = True
+    app.config.ctp_crm.roots = [str(home / "CtP"), rf"\\localhost\{share}\CtP"]
+    keys, said, f9 = CrmKeys(app, types.SimpleNamespace(call=lambda fn: None)), [], []
+    keys.show_tip, keys.show_window = said.append, lambda text, **_: said.append(text)
+    keys._enter = lambda path, settings, p: f9.append(path)
+    keys.start()
+    order = home / day / one
+    for where, root in (("on this disk", str(home)), ("on a network share", rf"\\localhost\{share}"),
+                        ("on a mapped drive", f"{drive}\\")):
+        order = Path(root, day, order.name)
+        for _ in range(4):
+            subprocess.Popen(f'explorer.exe /select,"{order}"')
+            if until(lambda order=order: win_explorer.is_explorer(user.front())
+                     and win_explorer.selected(user.front()) == [str(order)], 10):
+                break
+        right, times = 0, []
+        for press in range(10):                                  # a PDF more or less, so there is a new number every time
+            more = order / "PDF" / "745-605_4+k_acme_lid.pdf"
+            more.unlink() if more.exists() else more.write_bytes(b"%PDF-1.4\n")
+            wanted = order.with_name(f"{one}     {9 if more.exists() else 4} pl")
+            f9.clear()
+            began = time.monotonic()
+            user.key(F8)
+            user.key(F9)
+            until(lambda: f9, 8, 0.02)
+            times.append(time.monotonic() - began)
+            if wanted.is_dir() and f9 == [win_explorer.network_path(str(wanted))]:
+                right += 1
+            else:
+                say(f"     press {press + 1}: {sorted(names(wanted.parent))}; F8 says {said[-1:]}, F9 gets {f9}")
+            order = wanted if wanted.is_dir() else order
+        check(right == 10, f"F8 in Explorer signs the folder, F9 right after it gets the new name, {where}: {right} of 10, "
+                           f"the longest {max(times):.2f} s; {said[-1:]}")
+    before = names(home / day)
+    user.key(ord("A"), CONTROL)
+    user.key(F8, SHIFT)
+    until(lambda: said and "Итого" in said[-1], 5)
+    check(names(home / day) == before and said[-1].count("Итого") == 2, f"Shift+F8 only tells: {said[-1]!r}")
+    user.key(F8)
+    wanted = [f"{one}     4 pl", "BETA print     4 pl"]
+    until(lambda: names(home / day) == wanted, 5)
+    check(names(home / day) == wanted, f"F8 signs all the selected folders: {names(home / day)}; {said[-1:]}")
+    subprocess.run(["net", "use", drive, "/delete", "/y"], capture_output=True, check=False)
+    subprocess.run(["net", "share", share, "/delete", "/y"], capture_output=True, check=False)
+
+
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
     from switcher.platform.win_lists import _keyboard_in
     from switcher.platform.win_savebar import Parts, get_text
@@ -377,9 +440,11 @@ def main(program: str = "") -> None:
     subprocess.run(["powershell", "-NoProfile", "-Command", add_russian], check=False, timeout=90)
     for layout in (RU_LAYOUT, EN_LAYOUT):
         user.user32.LoadKeyboardLayoutW(layout, 0)
-    sent, home = start_switcher(), folders()
+    (app, sent), home = start_switcher(), folders()
     explorer(user, sent, home)
     report("Enter in Explorer")
+    plates(user, app, home)
+    report("plates in Explorer")
     open_dialog(user, sent, home)
     report("an Open dialog")
     form(user, sent, home)

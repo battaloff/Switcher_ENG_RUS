@@ -5,7 +5,7 @@ The shell's own objects, called through their vtables with ctypes (no pywin32): 
 the Explorer windows; each one's top-level browser (IShellBrowser) tells its tab's window and gives
 the view (IShellView → IFolderView), whose selection is an IShellItemArray of file system paths.
 On Windows 11 a window has several tabs, and the one in front is the window's first
-ShellTabWindowClass child — the same test as F8's ``SelectedInExplorer``.
+ShellTabWindowClass child.
 """
 
 from __future__ import annotations
@@ -54,6 +54,7 @@ SVGIO_SELECTION, SVGIO_ALLVIEW, SVGIO_FLAG_VIEWORDER = 0x1, 0x2, 0x80000000
 SVSI_SELECT_ONLY = 0x1 | 0x4 | 0x8 | 0x10        # selected, nothing else is, scrolled to, the keyboard's item
 SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY = 0x80058000, 0
 INVALID_ATTRIBUTES = 0xFFFFFFFF
+SEES_A_NEW_NAME_IN = 1.5         # seconds
 FILE_ATTRIBUTE_DIRECTORY = 0x10
 
 
@@ -235,6 +236,16 @@ def selected(hwnd: int) -> list[str] | None:
     """Paths selected on the tab in front of the Explorer window ``hwnd``; None if it is not found."""
     return _on_tab(hwnd, lambda browser: _on_view(
         browser, lambda view: _items(view, SVGIO_SELECTION, SIGDN_FILESYSPATH), []))
+
+
+def select_again(hwnd: int, path: str) -> bool:
+    """A renamed folder stays selected in Explorer by itself, but under its new name only a moment later."""
+    deadline = time.monotonic() + SEES_A_NEW_NAME_IN
+    while selected(hwnd) != [path]:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def put_on(hwnd: int, typed: str, other: str, may_move: Callable[[], bool]) -> str | None:

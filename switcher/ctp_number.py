@@ -229,7 +229,7 @@ class LocalFiles:
         return os.path.isdir(ctp.long_path(path))
 
 
-def _why(exc: OSError) -> str:
+def why(exc: OSError) -> str:
     code = getattr(exc, "winerror", None)
     if code in (5, 32, 33):
         return "файл открыт в другой программе"
@@ -255,7 +255,7 @@ def mark_pdfs(order: Order, order_id: str, files: Files, notify: Callable[[str],
                 raise FileExistsError(0, f"«{new}» уже есть")
             files.rename(join(pdf_dir, p.name), join(pdf_dir, new))
         except OSError as exc:
-            failed.append((p.name, _why(exc)))
+            failed.append((p.name, why(exc)))
             p.new_name = p.name
             continue
         last += 1
@@ -265,9 +265,9 @@ def mark_pdfs(order: Order, order_id: str, files: Files, notify: Callable[[str],
     if renamed and notify:
         notify(pdf_dir)
     if failed:
-        name, why = failed[0]
+        name, reason = failed[0]
         more = f" и ещё {len(failed) - 1}" if len(failed) > 1 else ""
-        raise Refusal(f"Номер id_{order_id} присвоен, но не все PDF помечены: «{name}»{more} ({why}). "
+        raise Refusal(f"Номер id_{order_id} присвоен, но не все PDF помечены: «{name}»{more} ({reason}). "
                       "Закройте файл и нажмите F9 ещё раз — недостающие номера допишутся. В CRM не внесено.")
 
 
@@ -300,7 +300,7 @@ def give_number(order: Order, counter: Callable[[], contextlib.AbstractContextMa
         try:
             files.rename(old_path, new_path)
         except OSError as exc:
-            raise Refusal(f"Не переименовать папку заказа ({_why(exc)}): закройте файлы из неё — Corel, PDF, "
+            raise Refusal(f"Не переименовать папку заказа ({why(exc)}): закройте файлы из неё — Corel, PDF, "
                           "просмотр — и нажмите ещё раз. Номер не потрачен.") from None
         if not files.is_dir(new_path) or files.exists(old_path):
             raise Refusal("Windows не переименовала папку заказа: закройте файлы из неё и нажмите ещё раз. "

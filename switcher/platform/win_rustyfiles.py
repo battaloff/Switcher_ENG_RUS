@@ -18,6 +18,7 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetForegroundWindow.restype = wintypes.HWND
 kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
@@ -38,6 +39,7 @@ GENERIC_READ, OPEN_EXISTING, QUERY_LIMITED = 0x80000000, 3, 0x1000
 INVALID_HANDLE = ctypes.c_void_p(-1).value
 NO_PIPE_FOR = 0.4        # seconds; between two answers there is no pipe for a moment
 ANSWERS_IN = 4.0         # RustyFiles itself gives its window 2 s
+VK_CONTROL, VK_SPACE, KEYUP = 0x11, 0x20, 0x0002
 
 
 def program_of(hwnd: int) -> str:
@@ -99,6 +101,29 @@ def ask() -> str | None:
         return answer.decode("utf-8", "replace")
     finally:
         kernel32.CloseHandle(pipe)
+
+
+def select_again(hwnd: int, path: str) -> bool:
+    """RustyFiles drops the selection of a folder another program has renamed, and leaves its cursor on that row.  The
+    folder, ``path`` now, gets it back, so that the next key works at once.  Nothing is pressed when the cursor is on
+    another row by then, or the window is not in front."""
+    from .windows import WindowsBackend
+
+    pressed = False
+    for _ in range(30):
+        time.sleep(0.05)                                       # it sees the new name a moment later
+        try:
+            answer = ask() or "{}"
+            chosen = rustyfiles.selected(answer, hwnd)
+            if chosen == [path]:
+                return True
+            if not pressed and chosen == [] and rustyfiles.cursor(answer, hwnd) == path \
+                    and int(user32.GetForegroundWindow() or 0) == hwnd:
+                WindowsBackend._send([(VK_CONTROL, 0, 0), (VK_SPACE, 0, 0), (VK_SPACE, 0, KEYUP), (VK_CONTROL, 0, KEYUP)])
+                pressed = True
+        except (rustyfiles.SwitchedOff, ValueError):
+            return False
+    return False
 
 
 def selected(hwnd: int) -> list[str] | None:

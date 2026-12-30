@@ -74,3 +74,15 @@ def test_switchers_own_hotkeys_when_changed():
     found = find_conflicts(SCRIPT, c)
     assert [c.line for c in found] == [2, 3, 7]
     assert "Исправить фразу с Claude" in found[1].message
+
+
+def test_a_script_that_counts_plates_is_no_longer_needed():
+    script = "GroupAdd, Explorer, ahk_class CabinetWClass\n#IfWinActive ahk_group Explorer\nF8::Count(false)\n+F8::Count(true)\nF7::Number()\n"
+    c = config()
+    assert find_conflicts(script, c) == []                  # no main CtP folder: F8 is not Switcher's
+    c.ctp_crm.roots = [r"\\nas\share\CtP out"]
+    assert [found.line for found in find_conflicts(script, c)] == [3, 4]
+    assert "пластины теперь считает сам Switcher" in find_conflicts(script, c)[0].message
+    assert find_conflicts("F8::Beep\n", c) == []            # for some other program
+    c.ctp_crm.count_plates = False
+    assert find_conflicts(script, c) == []

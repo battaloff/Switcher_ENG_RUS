@@ -163,6 +163,8 @@ def find_conflicts(text: str, config) -> list[Conflict]:
     """Every place where the script and Switcher's settings want the same keys, by line."""
     conflicts = []
     titles = dict(ACTIONS)
+    crm = config.ctp_crm            # F8 of «Внести в CRM» works in Explorer only: a script not for Explorer is no clash
+    counts = crm.roots and crm.count_plates and re.search(r"CabinetWClass|explorer\.exe", text, re.I)
     for hotkey in script_hotkeys(text):
         for name, spec in vars(config.hotkeys).items():
             if spec and takes(hotkey, spec):
@@ -170,6 +172,9 @@ def find_conflicts(text: str, config) -> list[Conflict]:
                            else "сработает скрипт, а Switcher — нет")
                 conflicts.append(Conflict(hotkey.line, f"{hotkey.written} — это {format_hotkey(spec)}, в Switcher "
                                                        f"«{titles.get(name, name)}»: {outcome}"))
+        if counts and (takes(hotkey, crm.count_hotkey) or takes(hotkey, crm.show_count_hotkey)):
+            conflicts.append(Conflict(hotkey.line, f"{hotkey.written} в Проводнике: пластины теперь считает сам Switcher "
+                                                   "(страница «Внести в CRM») — скрипт для этого больше не нужен"))
     starts = list(config.snippets) if config.snippets_enabled else []
     where = " в окнах сохранения" if config.snippets_only_in_save_dialogs else ""
     for hotstring in script_hotstrings(text):

@@ -50,6 +50,12 @@ def selected(answer: str, hwnd: int) -> list[str] | None:
     return [plain(path) for path in tab.get("selection") or ()]
 
 
+def cursor(answer: str, hwnd: int) -> str | None:
+    """The row the keyboard's cursor is on in the window ``hwnd``.  Never taken for what is selected (F9)."""
+    tab = _open_tab(answer, hwnd)
+    return plain(tab["cursor"]) if tab and tab.get("cursor") else None
+
+
 def folder(answer: str, hwnd: int) -> str | None:
     """The folder shown in the window ``hwnd``; None if it shows something else or the answer does not tell."""
     tab = _open_tab(answer, hwnd)

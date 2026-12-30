@@ -1,6 +1,6 @@
 name: RustyFiles
 
-# The real RustyFiles, the file manager the shop uses beside Explorer: F9 in it (tools/windows_rustyfiles_check.py) and
+# The real RustyFiles, the file manager the shop uses beside Explorer: F9 and F8 in it (tools/windows_rustyfiles_check.py),
 # a name typed into its list in the wrong layout (tools/windows_list_check.py).  Not a step of the build: a download of
 # another project must not hold a release up.  It runs only when its own files change, and that program gets no token of
 # this repository.
@@ -9,7 +9,8 @@ on:
     paths:
       - ".github/workflows/rustyfiles.yml"
       - "tools/windows_rustyfiles_check.py"
-      - "tools/rustyfiles.ahk"
+      - "switcher/ctp_plates.py"
+      - "switcher/ctp_ui.py"
       - "switcher/rustyfiles.py"
       - "switcher/platform/win_rustyfiles.py"
       - "tools/windows_list_check.py"
@@ -40,20 +41,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[gui]"
-      - name: Get RustyFiles and AutoHotkey v1
+      - name: Get RustyFiles
         shell: pwsh
         run: |
-          curl.exe -fsSL --retry 3 -o ahk.zip https://github.com/AutoHotkey/AutoHotkey/releases/download/v1.1.37.02/AutoHotkey_1.1.37.02.zip
-          Expand-Archive ahk.zip -DestinationPath "$env:RUNNER_TEMP\ahk"
           curl.exe -fsSL --retry 3 -o rf.zip https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Portable.zip
           Expand-Archive rf.zip -DestinationPath "$env:RUNNER_TEMP\rf"
-      - name: F9 in RustyFiles
+      - name: F9 and F8 in RustyFiles
         shell: pwsh
         timeout-minutes: 6
         run: |
           $program = Get-Item "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
           "::notice title=RustyFiles::version $($program.VersionInfo.FileVersion)"
-          python tools/windows_rustyfiles_check.py $program.FullName "$env:RUNNER_TEMP\pictures" "$env:RUNNER_TEMP\ahk\AutoHotkeyU64.exe"
+          python tools/windows_rustyfiles_check.py $program.FullName "$env:RUNNER_TEMP\pictures"
       - name: Names typed into lists
         if: success() || failure()
         shell: pwsh

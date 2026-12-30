@@ -1,12 +1,12 @@
-"""F9 in the real RustyFiles (Windows), the way a user gets there.
+"""F9 and F8 in the real RustyFiles (Windows), the way a user gets there.
 
-    python tools/windows_rustyfiles_check.py PROGRAM OUT_DIR [AUTOHOTKEY.EXE]
+    python tools/windows_rustyfiles_check.py PROGRAM OUT_DIR
 
 PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build (github.com/gelenmedya/rustyfiles/releases): that
 one keeps its settings beside itself.  Its switch for scripts is off at first: F9, pressed as a key, must say so and its
 button must open the switch; the switch is clicked, and from then on F9 and Shift+F9 must see the selected order folder
-(made-up names), on a network share too.  With AutoHotkey v1 a script made like the shop's F8 (tools/rustyfiles.ahk)
-renames the folder, and F9 must see it right after; several folders at once too.  Pictures go to OUT_DIR.  Not a step of the build: another project's
+(made-up names), on a network share too.  F8 counts its plates and renames it, and F9 must see it right after; several
+folders at once too.  Pictures go to OUT_DIR.  Not a step of the build: another project's
 download must not hold a release up (.github/workflows/rustyfiles.yml).
 """
 
@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from ctypes import wintypes
 from pathlib import Path
 
@@ -34,35 +35,6 @@ auto_update = false
 show_whats_new = false
 quick_setup_closed = true
 background_offered = true
-"""
-# signs the selected folders like the shop's F8, or takes the signature off again; put together the way that script is
-F8_SCRIPT = """#NoEnv
-#NoTrayIcon
-#SingleInstance Force
-SetBatchLines, -1
-StringCaseSense, Locale
-GroupAdd, Explorer, ahk_class CabinetWClass
-GroupAdd, Explorer, ahk_exe rustyfiles.exe
-FileAppend, ready`n, {log}, UTF-8-RAW
-Return
-
-#IfWinActive ahk_group Explorer
-F8::SignFolders()
-#IfWinActive
-
-SignFolders() {
-    hwnd := WinExist("A")
-    paths := IsRustyFiles(hwnd) ? SelectedInRustyFiles(hwnd, why) : []
-    failed := 0
-    for _, path in paths {
-        target := RegExReplace(path, "     7 pl$", "", signed)
-        if (!signed)
-            target .= "     7 pl"
-        failed += !DllCall("MoveFileW", "Str", path, "Str", target)
-    }
-    again := paths.Length() = 1 && SelectAgainInRustyFiles(hwnd, target, paths[1])
-    FileAppend, % "pressed: " . paths.Length() . " folders, " . path . "|" . why . "|" . failed . "|" . again . "`n", {log}, UTF-8-RAW
-}
 """
 lines: list[str] = []
 failed: list[str] = []
@@ -90,12 +62,14 @@ def until(true, seconds: float, step: float = 0.1):
     return found
 
 
-def main(program: Path, out: Path, autohotkey: str = "") -> None:
+def main(program: Path, out: Path) -> None:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     from PIL import ImageGrab
 
     from switcher import rustyfiles
-    from switcher.ctp_ui import _ThisPc
+    from switcher.config import CtpCrm
+    from switcher.ctp_run import COUNT, SHOW_COUNT
+    from switcher.ctp_ui import CrmKeys, _ThisPc
     from switcher.layouts import Keyboard
     from switcher.platform import create_backend, win_explorer, win_rustyfiles
 
@@ -162,6 +136,12 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
     this_pc = _ThisPc()
 
     def press(action: str, hwnd: int) -> None:
+        if action in (COUNT, SHOW_COUNT):
+            crm.press(action, hwnd)
+        else:
+            crm._one_at_a_time(lambda: look(action, hwnd))       # as F9's own press: right after F8 it waits
+
+    def look(action: str, hwnd: int) -> None:
         began = time.monotonic()
         try:
             what: object = this_pc.selected(hwnd)
@@ -171,8 +151,14 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         pressed.append((action, what))
 
     backend = create_backend(Keyboard("pc"))
-    backend.explorer_keys = {(frozenset(), F9): "enter", (frozenset({"shift"}), F9): "show"}
+    backend.explorer_keys = {(frozenset(), F9): "enter", (frozenset({"shift"}), F9): "show",
+                             (frozenset(), F8): COUNT, (frozenset({"shift"}), F8): SHOW_COUNT}
     backend.explorer_press = press
+    share, said = f"orders{os.getpid()}", []
+    roots = [str(home / "CtP"), rf"\\localhost\{share}\CtP"]
+    crm = CrmKeys(types.SimpleNamespace(config=types.SimpleNamespace(ctp_crm=CtpCrm(roots=roots)), profile=None, backend=backend),
+                  types.SimpleNamespace(call=lambda fn: None))
+    crm.show_tip, crm.show_window = said.append, lambda text, **_: said.append(text)
     backend.start(lambda _event: None)
     time.sleep(1)
 
@@ -185,7 +171,6 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
             user32.keybd_event(SHIFT, 0, KEYUP, 0)
         return pressed[0] if until(lambda: pressed, 8) else (None, "nothing heard")
 
-    script = None
     try:
         hwnd = show(akvarel)
         say(f"     window {hwnd:#x} «{win_explorer.class_name(hwnd)}» of {win_rustyfiles.program_of(hwnd)}")
@@ -222,7 +207,6 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         picture("3 renamed")
         check(f9()[1] in ([], [str(renamed)]), "after that F9 sees it, or that nothing is selected")
 
-        share = f"orders{os.getpid()}"
         made = subprocess.run(["net", "share", f"{share}={home}", f"/grant:{os.environ['USERNAME']},full"],
                               capture_output=True, text=True, check=False)
         say(f"     a share: {(made.stdout or made.stderr).strip()}")
@@ -230,57 +214,50 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         in_front(show(shared))
         check(f9()[1] == [str(shared)], "F9 sees a folder on a network share")
 
-        if autohotkey:
-            log, source = home / "f8.txt", home / "f8.ahk"
-            source.write_text(F8_SCRIPT.replace("{log}", str(log))
-                              + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
-
-            def written() -> int:
-                """Bytes in its log.  Not read while waiting: opened by both at once, it lost a line."""
-                return log.stat().st_size if log.exists() else 0
-
-            began = time.monotonic()
-            script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
-            check(bool(until(written, 40)), f"the script is ready in {time.monotonic() - began:.1f} s")
-            for where, order in (("on this disk", akvarel), ("on a network share", shared)):
-                check(in_front(show(order)), f"RustyFiles is in front, {where}")
-                right, signed, times = 0, order.with_name(f"{order.name}     7 pl"), []
-                for press_no in range(PRESSES):
-                    before, began = written(), time.monotonic()
-                    key(F8)
-                    until(lambda before=before: written() > before, 30, 0.02)
-                    times.append(time.monotonic() - began)
-                    now = order if press_no % 2 else signed
-                    seen = f9()[1]
-                    right += now.is_dir() and seen == [str(now)]
-                    if seen != [str(now)]:
-                        told = log.read_text(encoding="utf-8").splitlines()[-1]
-                        say(f"     press {press_no + 1}: the script says {told!r}, F9 sees {names(seen)}")
-                check(right == PRESSES, f"F8 renames the folder and F9 right after it sees the new one, {where}: "
-                                        f"{right} of {PRESSES}; the first F8 took {times[0]:.2f} s, the longest {max(times):.2f} s")
-                check(max(times) < 3, f"F8 does not keep anyone waiting, {where}")
-            picture("4 after F8")
-            # several folders at once, as in Explorer
-            check(in_front(show(akvarel)), "RustyFiles is in front, for several folders")
-            both = [akvarel, renamed]
-            for wanted in ([order.with_name(f"{order.name}     7 pl") for order in both], both):
-                user32.keybd_event(CONTROL, 0, 0, 0)
-                key(ord("A"))
-                user32.keybd_event(CONTROL, 0, KEYUP, 0)
-                time.sleep(0.5)
+        # F8: a PDF more or less, so there is a new number every time
+        for where, order in (("on this disk", akvarel), ("on a network share", shared)):
+            check(in_front(show(order)), f"RustyFiles is in front, {where}")
+            more, base = "745-605_z1_acme_lid.pdf", order.name.rpartition("     ")[0]
+            now, right, times = order, 0, []
+            for press_no in range(PRESSES):
+                pdf = now / "PDF" / more
+                pdf.unlink() if pdf.exists() else pdf.write_bytes(b"%PDF-1.4\n")
+                wanted = order.with_name(f"{base}     {sum(1 if entry.name == more else 4 for entry in (now / 'PDF').iterdir())} pl")
+                began = time.monotonic()
                 key(F8)
-                until(lambda wanted=wanted: all(order.is_dir() for order in wanted), 5)
-                check(all(order.is_dir() for order in wanted), f"F8 renames all the selected folders: "
-                      f"{sorted(entry.name for entry in day.iterdir())}; {log.read_text(encoding='utf-8').splitlines()[-1]!r}")
-                time.sleep(1)
+                until(wanted.is_dir, 10, 0.02)
+                times.append(time.monotonic() - began)
+                seen = f9()[1]
+                right += wanted.is_dir() and seen == [str(wanted)]
+                if seen != [str(wanted)]:
+                    say(f"     press {press_no + 1}: F8 says {said[-1:]}, F9 sees {names(seen)}")
+                now = wanted if wanted.is_dir() else now
+            check(right == PRESSES, f"F8 counts and renames the folder, F9 right after it sees the new one, {where}: "
+                                    f"{right} of {PRESSES}; the longest {max(times):.2f} s; {said[-1:]}")
+            if now != order:
+                (now / "PDF" / more).unlink(missing_ok=True)
+                now.rename(order)
+                time.sleep(1.5)
+        picture("4 after F8")
+        check(in_front(show(akvarel)), "RustyFiles is in front, for several folders")
+        for order in (akvarel, renamed):
+            (order / "PDF" / "745-605_4+k_acme_two.pdf").write_bytes(b"%PDF-1.4\n")
+        user32.keybd_event(CONTROL, 0, 0, 0)
+        key(ord("A"))
+        user32.keybd_event(CONTROL, 0, KEYUP, 0)
+        time.sleep(0.5)
+        key(F8)
+        both = [day / "AKVAREL тест     9 pl", day / f"{acme.name}     9 pl"]
+        until(lambda: all(order.is_dir() for order in both), 5)
+        check(all(order.is_dir() for order in both), f"F8 signs all the selected folders: "
+              f"{sorted(entry.name for entry in day.iterdir())}; {said[-1:]}")
+        renamed = both[1]
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
         until(lambda: not windows(), 10)
         in_front(show(renamed))
         check(f9()[1] == [str(renamed)], "RustyFiles started again: its switch is still on, F9 sees the folder")
     finally:
-        if script:
-            script.kill()
         backend.stop()
         subprocess.run(["net", "share", f"orders{os.getpid()}", "/delete", "/y"], capture_output=True, check=False)
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
@@ -295,5 +272,5 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
 
 if __name__ == "__main__":
     threading.excepthook = lambda what: check(False, f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), *sys.argv[3:4])
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
     sys.exit(1 if failed else 0)

@@ -21,8 +21,11 @@ from .ctp_reader import Reader as CrmReader
 NO_NUMBER = "NNNNN"           # in names shown before the counter gives the number
 
 
+COUNT, SHOW_COUNT = "count", "show-count"       # F8 and Shift+F8 (ctp_plates.py)
+
+
 def explorer_keys(settings) -> dict:
-    """(modifiers, key code) → "show" / "enter"; nothing until a main CtP folder is set."""
+    """(modifiers, key code) → "show" / "enter" / COUNT / SHOW_COUNT; nothing until a main CtP folder is set."""
     if not settings.roots:
         return {}
     keys = {}
@@ -34,6 +37,11 @@ def explorer_keys(settings) -> dict:
     enter = hotkey_vk(settings.hotkey) if settings.enabled else None
     if enter and enter not in keys:
         keys[enter] = "enter"
+    if settings.count_plates:
+        for spec, action in ((settings.count_hotkey, COUNT), (settings.show_count_hotkey, SHOW_COUNT)):
+            key = hotkey_vk(spec)
+            if key and key not in keys:
+                keys[key] = action
     return keys
 
 

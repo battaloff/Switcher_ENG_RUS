@@ -76,6 +76,9 @@ class CtpCrm:
     enabled: bool = False              # F9 enters orders; off: only Shift+F9 (show what F9 would do)
     hotkey: str = "<f9>"
     show_hotkey: str = "<shift>+<f9>"
+    count_plates: bool = True          # F8 signs order folders with their plates (ctp_plates.py), Shift+F8 only shows
+    count_hotkey: str = "<f8>"
+    show_count_hotkey: str = "<shift>+<f8>"
     roots: list[str] = field(default_factory=list)   # the main CtP folders; nothing works without one
     counter: str = ""                  # the file with the next order number (F7's counter.txt)
     copy_names: bool = False           # also copy the PDF names to the clipboard, as F7 does

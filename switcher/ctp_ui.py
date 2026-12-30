@@ -1,4 +1,5 @@
 """«Внести в CRM» on screen: F9 / Shift+F9 in Explorer or RustyFiles, the answer windows and the tip at the cursor.
+«Подсчёт пластин» (F8 / Shift+F8, ctp_plates.py) comes the same way.
 
 The keyboard hook (platform/windows.py) calls ``press`` on a thread of its own when the key is
 pressed in one of their windows; the work (reading the folder, the share, the CRM) runs there, and
@@ -16,7 +17,7 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 
-from . import ctp_enter, ctp_number, ctp_run, rustyfiles
+from . import ctp_enter, ctp_number, ctp_plates, ctp_run, rustyfiles
 from .ctk import ctk
 from .ctp import LocalDisk, Refusal, locate, long_path
 from .ctp_crm import Crm
@@ -25,6 +26,7 @@ from .ctp_reader import Reader
 log = logging.getLogger(__name__)
 
 TITLE = "Внести в CRM"
+PLATES = "Подсчёт пластин"
 TIP_SECONDS = 4.5
 ASK_MINUTES = 15            # «Чей это заказ?» left open longer: the press gives up (nothing changed yet)
 WINDOW_LINES = 32           # a longer text of an answer window gets a scroll bar
@@ -34,6 +36,7 @@ class CrmKeys:
     def __init__(self, app, ui, platform=None):
         self.app, self.ui = app, ui
         self._busy = threading.Lock()
+        self._counting = False          # the press under way is F8's, a matter of a moment: F9 right after it waits
         self.tip: tk.Toplevel | None = None
         self._tip_after = None
         self.windows: list = []
@@ -64,42 +67,49 @@ class CrmKeys:
     # -- a press (its own thread) -----------------------------------------------------------------
 
     def press(self, action: str, hwnd: int) -> None:
-        self._one_at_a_time(lambda: self._press(action, hwnd))
+        self._one_at_a_time(lambda: self._press(action, hwnd), action in (ctp_run.COUNT, ctp_run.SHOW_COUNT))
 
     def again(self, path: str, p, answer: str) -> None:
         """The button of a «changed» window (the Tk thread): F9 on the same folder with the answer."""
         self.in_background(lambda: self._one_at_a_time(
             lambda: self._enter(path, self.app.config.ctp_crm, p, answer)))
 
-    def _one_at_a_time(self, work: Callable[[], None]) -> None:
-        if not self._busy.acquire(blocking=False):
-            self.show_tip("Вношу…  подождите")
+    def _one_at_a_time(self, work: Callable[[], None], counting: bool = False) -> None:
+        if not self._busy.acquire(timeout=5 if self._counting else 0):
+            self.show_tip("Считаю пластины…  подождите" if self._counting else "Вношу…  подождите")
             return
+        self._counting = counting
         try:
             work()
         except Exception as exc:
             log.exception("«Внести в CRM» failed")
             self.show_window(f"Не получилось: {exc}", error=True)
         finally:
+            self._counting = False
             self._busy.release()
 
     def _press(self, action: str, hwnd: int) -> None:
         p = self.platform or _ThisPc()
         settings = self.app.config.ctp_crm
         path = None
+        title = TITLE
         try:
+            if action in (ctp_run.COUNT, ctp_run.SHOW_COUNT):
+                title = PLATES
+                self._count(p.selected(hwnd), hwnd, p, show=action == ctp_run.SHOW_COUNT)
+                return
             path = ctp_run.pick(p.selected(hwnd), p.is_folder, p.network_path)
             if action == "show":
                 plan = ctp_run.preview(path, settings, p.disk(), today=p.today(), reader=self.reader)
         except rustyfiles.SwitchedOff as off:
             log.info("CRM %s: RustyFiles does not tell what is selected: its switch is off", action)
             program = off.program           # (the name «off» is gone once the block ends)
-            self.show_window(str(off), error=True, actions=[("Показать переключатель",
-                                                             lambda: p.show_the_switch(program))] if program else ())
+            self.show_window(str(off), title=title, error=True, actions=[
+                ("Показать переключатель", lambda: p.show_the_switch(program))] if program else ())
             return
         except Refusal as refusal:
             log.info("CRM %s: refused: %s (folder: %s)", action, refusal, path or "-")
-            self.show_window(str(refusal), error=True)
+            self.show_window(str(refusal), title=title, error=True)
             return
         if action == "show":
             log.info("CRM show: %s", plan.order.path)
@@ -109,6 +119,50 @@ class CrmKeys:
             self.show_window(text, title=f"{TITLE} — что сделает F9")
             return
         self._enter(path, settings, p)
+
+    def _count(self, chosen: list[str] | None, hwnd: int, p, show: bool = False, anyway: bool = False) -> None:
+        """F8: the selected folders are signed with their plates.  ``show``: only how they are counted; ``anyway``: also
+        the ones with a PDF whose number is not understood (the window's button)."""
+        if chosen is None:
+            raise Refusal("Не вижу, что выделено в этом окне. Выделите папку заказа и нажмите ещё раз.")
+        if not chosen:
+            raise Refusal("Выделите папку заказа и нажмите F8 (Shift+F8 — только показать подсчёт). Можно выделить сразу "
+                          "несколько.")
+        roots, disk = self.app.config.ctp_crm.roots, p.disk()
+        looks = [ctp_plates.look(path, roots, disk, p.is_folder, p.network_path) for path in chosen]
+        if show:
+            self.show_window("\n\n".join(seen.explain() for seen in looks), title=f"{PLATES} — как посчитано")
+            return
+        problems, doubtful, done, renamed = [], [], [], []
+        for seen in looks:
+            if seen.problem:
+                problems.append(seen.problem)
+            elif seen.signed:
+                done.append(f"«{seen.name}» — уже подписана.")
+            elif seen.found.unknown and not anyway:
+                problems.append(f"{seen.question()}\nВсё равно подписать папку?")
+                doubtful.append(seen.path)
+            else:
+                try:
+                    renamed.append(ctp_plates.sign(seen, p.files()))
+                except Refusal as refusal:
+                    problems.append(str(refusal))
+                    continue
+                log.info("plates: %s → %s", seen.path, seen.new_name)
+                if p.renamed:
+                    p.renamed(seen.path, renamed[-1])
+                done.append(f"«{seen.new_name}»  {seen.found.sum()}".rstrip())
+        if problems:
+            log.info("plates: %s", " / ".join(problems).replace("\n", " "))
+            if done:
+                problems.append("Готово:\n" + "\n".join(done))
+            self.show_window("\n\n".join(problems), title=PLATES, error=True, actions=[
+                ("Всё равно подписать", lambda: self.in_background(lambda: self._one_at_a_time(
+                    lambda: self._count(doubtful, hwnd, p, anyway=True), counting=True)))] if doubtful else ())
+        else:
+            self.show_tip("\n".join(done))
+        if len(chosen) == len(renamed) == 1:
+            p.select_again(hwnd, renamed[0])
 
     def _enter(self, path: str, settings, p, answer: str = "") -> None:
         """F9: the whole press (ctp_enter.enter); its answer — the tip, or a window to close."""
@@ -328,6 +382,12 @@ class _ThisPc:
         """What is selected in the window the key was pressed in."""
         return (self.rustyfiles if self.rustyfiles.is_rustyfiles(hwnd) else self.explorer).selected(hwnd)
 
+    def select_again(self, hwnd: int, path: str) -> None:
+        """The window is on the folder under its new name: F9 pressed next gets that one."""
+        manager = self.rustyfiles if self.rustyfiles.is_rustyfiles(hwnd) else self.explorer
+        if not manager.select_again(hwnd, path):
+            log.info("plates: %s is not selected again", path)
+
     @staticmethod
     def disk():
         return LocalDisk()
@@ -350,7 +410,7 @@ class _ThisPc:
 
 
 def start_crm_keys(ui, app) -> CrmKeys | None:
-    """F9 / Shift+F9 in Explorer and RustyFiles (Windows only)."""
+    """F9 / Shift+F9 and F8 / Shift+F8 in Explorer and RustyFiles (Windows only)."""
     if sys.platform != "win32":
         return None
     try:

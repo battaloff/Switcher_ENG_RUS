@@ -279,11 +279,16 @@ def main_folder(root: str) -> str:
     return root
 
 
+def main_folders(roots: Iterable[str]) -> list[str]:
+    """The main CtP folders of the settings."""
+    return [main_folder(_norm_root(root)) for root in roots if root and root.strip()]
+
+
 def locate(path: str, roots: Iterable[str]) -> Location:
     """Where the selected folder is; Refusal unless it is an order folder in the root of a day, or in the
     day's ГОТОВ / ГОТОВ\\НА МАШИНАХ (``done``)."""
     path = path.rstrip("\\")
-    roots = [main_folder(_norm_root(r)) for r in roots if r and r.strip()]
+    roots = main_folders(roots)
     if not roots:
         raise Refusal("Не задана основная папка CtP: укажите её в настройках Switcher (страница «Внести в CRM»).")
     for root in roots:
