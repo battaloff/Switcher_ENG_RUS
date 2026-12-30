@@ -659,7 +659,7 @@ class FakeScreen:
     def restore_clipboard(self):
         pass
 
-    def paste_text(self, text):
+    def replace_selection(self, text):
         if self.clipboard_kept:
             return False
         if self.selection and self.text.endswith(self.selection):

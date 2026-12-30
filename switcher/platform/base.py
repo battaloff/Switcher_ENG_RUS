@@ -365,8 +365,8 @@ class BaseBackend:
         finally:
             self._settle()
 
-    def paste_text(self, text: str) -> bool:
-        """In the place of the selected text; False: it was not possible."""
+    def replace_selection(self, text: str) -> bool:
+        """``text`` in the place of what is selected; False: it was not possible."""
         try:
             import pyperclip
         except ImportError:

@@ -260,16 +260,14 @@ def who_follows_the_clipboard() -> str:
 
 
 def check_clipboard(app, layout, select, screen, press, results) -> None:
-    """Shift+Pause while another program opens the clipboard after every change of it: a program told to copy or to
-    paste just then does nothing.  The way of 0.9.15 (platform/base.py) is tried beside the present one."""
-    import types
-
+    """Shift+Pause beside the programs that open the clipboard after every change of it: a program told to copy or to paste
+    just then does nothing.  Explorer and Windows itself do that here; one slower than they are is added."""
     import pyperclip
 
     from switcher.layouts import EN
-    from switcher.platform.base import BaseBackend
 
-    backend, typed, meant, users = app.backend, "vfibyf? rfr ltkf", "машина, как дела", "what the user copied"
+    backend, users = app.backend, "what the user copied"
+    typed, meant = "vfibyf? rfr ltkf", "машина, как дела"
     told = [f"after a change the clipboard is opened by {who_follows_the_clipboard()}"]
 
     def follower(hold: float):
@@ -277,43 +275,48 @@ def check_clipboard(app, layout, select, screen, press, results) -> None:
         print(f"   a program that has the clipboard open for {hold} s after every change: {process.stdout.readline().strip()}")
         return process
 
-    def swaps(rounds: int) -> tuple[int, float, list[str]]:
+    def shows(text: str) -> bool:
+        return screen().split() == text.split()
+
+    def swaps(there: str, other: str, pauses: tuple[float, ...]) -> tuple[int, float, list[str]]:
+        """There and back; pressed again after a pause, when they are still at the changes of the press before."""
         right, longest, wrong = 0, 0.0, []
-        for _ in range(rounds):
+        for pause in pauses:
             layout(EN)
-            select(typed)
+            select(there)
             pyperclip.copy(users)
             time.sleep(0.4)
-            began = time.perf_counter()
-            press()
-            while screen() == typed and time.perf_counter() - began < 1.5:
-                time.sleep(0.01)
-            took = time.perf_counter() - began
-            time.sleep(1.4)
-            if screen() == meant and pyperclip.paste() == users:
-                right, longest = right + 1, max(longest, took)
-            else:
-                wrong.append(f"{screen()!r}, the layout {backend.current_layout()}, the clipboard {pyperclip.paste()!r}")
+            for number, expected in enumerate((other, there), 1):
+                began = time.perf_counter()
+                press()
+                while not shows(expected) and time.perf_counter() - began < 2:
+                    time.sleep(0.01)
+                took = time.perf_counter() - began
+                longest = max(longest, took)
+                time.sleep(pause)
+                if not shows(expected):
+                    wrong.append(f"press {number}, {pause} s after the one before: {screen()!r}, the layout "
+                                 f"{backend.current_layout()}")
+                    break
+            time.sleep(1.5)
+            if pyperclip.paste() != users:
+                wrong.append(f"the clipboard has {pyperclip.paste()!r}")
+            elif shows(there):
+                right += 1
         return right, longest, wrong
 
-    old = {name: types.MethodType(getattr(BaseBackend, name), backend)
-           for name in ("copy_selection", "paste_text", "restore_clipboard")}
-    rounds = 4
+    pauses = (0.15, 0.3, 0.6)
     for hold in (0, 0.02, 0.1):
         process = follower(hold) if hold else None
         beside = f"beside a program that has the clipboard open for {hold * 1000:.0f} ms after every change" if hold else "alone"
-        vars(backend).update(old)
-        before = swaps(rounds)
-        for name in old:
-            delattr(backend, name)
-        now = swaps(rounds)
+        for name, there, other in (("a line", typed, meant), ("two lines", typed.replace(" ", "\r\n", 1),
+                                                             meant.replace(" ", "\r\n", 1))):
+            right, longest, wrong = swaps(there, other, pauses)
+            told.append(f"Shift+Pause over {name} {beside}: {right} of {len(pauses)}, the longest {longest:.2f} s")
+            print(f"{'OK  ' if right == len(pauses) else 'FAIL'} {told[-1]} {wrong or ''}")
+            results.append(right == len(pauses))
         if process is not None:
             process.kill()
-        told.append(f"Shift+Pause {beside}: the way of 0.9.15 {before[0]} of {rounds}, the longest {before[1]:.2f} s; now "
-                    f"{now[0]} of {rounds}, the longest {now[1]:.2f} s")
-        print(f"   {told[-1]}\n   the way of 0.9.15: {before[2]}")
-        print(f"{'OK  ' if now[0] == rounds else 'FAIL'} Shift+Pause {beside}: {now[0]} of {rounds} {now[2] or ''}")
-        results.append(now[0] == rounds)
     note("Clipboard", "\n".join(told))
 
     process, said, notifier = follower(5), [], backend.notifier

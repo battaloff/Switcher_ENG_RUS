@@ -166,7 +166,7 @@ class WindowsBackend(BaseBackend):
         self.explorer_keys: dict[tuple[frozenset, int], str] = {}   # (modifiers, key code) → action
         self.explorer_press = None                                  # called with (action, that window)
         self._explorer_held: set[int] = set()
-        self._selection = Selection(lambda key: self._shortcut(("ctrl", key)), System(self._process_name))
+        self._selection = Selection(lambda key: self._shortcut(("ctrl", key)), self.type_text, System(self._process_name))
         self._refresh_layouts()
 
     def _refresh_layouts(self) -> None:
@@ -573,10 +573,10 @@ class WindowsBackend(BaseBackend):
     def restore_clipboard(self) -> None:
         self._selection.put_back()
 
-    def paste_text(self, text: str) -> bool:
-        pasted = self._selection.paste(text)
+    def replace_selection(self, text: str) -> bool:
+        done = self._selection.replace(text)
         self._tell_if_kept()
-        return pasted
+        return done
 
     def _tell_if_kept(self) -> None:
         if self._selection.kept:

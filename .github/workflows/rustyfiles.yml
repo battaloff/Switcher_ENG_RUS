@@ -1,14 +1,15 @@
 name: RustyFiles
 
 # The real RustyFiles, the file manager the shop uses beside Explorer: F9 and F8 in it (tools/windows_rustyfiles_check.py),
-# a name typed into its list in the wrong layout (tools/windows_list_check.py).  Not a step of the build: a download of
-# another project must not hold a release up.  It runs only when its own files change, and that program gets no token of
-# this repository.
+# a name typed into its list in the wrong layout (tools/windows_list_check.py), the save windows of other programs while it
+# draws them (tools/windows_rustyfiles_save_check.py).  Not a step of the build: a download of another project must not
+# hold a release up.  It runs only when its own files change, and that program gets no token of this repository.
 on:
   push:
     paths:
       - ".github/workflows/rustyfiles.yml"
       - "tools/windows_rustyfiles_check.py"
+      - "tools/windows_rustyfiles_save_check.py"
       - "switcher/ctp_plates.py"
       - "switcher/ctp_ui.py"
       - "switcher/rustyfiles.py"
@@ -17,6 +18,8 @@ on:
       - "switcher/listsearch.py"
       - "switcher/platform/win_lists.py"
       - "switcher/platform/win_explorer.py"
+      - "switcher/platform/win_events.py"
+      - "switcher/platform/win_savebar.py"
 
 permissions:
   contents: read
@@ -28,7 +31,7 @@ env:
 jobs:
   rustyfiles:
     runs-on: ${{ matrix.windows }}
-    timeout-minutes: 18
+    timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:  # what depends on the moment does not show every time; the older one has Explorer without tabs
@@ -58,3 +61,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 6
         run: python tools/windows_list_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
+      - name: Save windows of other programs
+        if: success() || failure()
+        shell: pwsh
+        timeout-minutes: 4
+        run: python tools/windows_rustyfiles_save_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe"
