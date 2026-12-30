@@ -132,7 +132,8 @@ its buttons act on a mouse release, and Tk for Windows makes releases up (its do
 when the mouse only passed over them — the panel made a "PDF" folder by itself; there a button acts only when
 pressed and let go on it. `tray.py` (pystray) menus are rebuilt with `update_menu()` when state changes. Settings
 live in `config.py` (dataclasses ↔ `config.json`; unknown keys ignored, new fields get defaults; `_migrate` for real
-changes). `updater.py` reads `releases.json` from GitHub Releases and reinstalls silently (update or rollback).
+changes). `updater.py` reads `releases.json` from GitHub Releases and reinstalls silently (update or rollback); an antivirus may
+hold the installer it has just downloaded, and up to 0.9.12 the page stood at «36 из 36 МБ» for good then.
 
 **AutoHotkey.** `ahk.py` (`AhkManager`) lists configured + running scripts (found by their hidden
 `AutoHotkey` windows, paths compared via `realpath` because of 8.3 short names), starts them like a

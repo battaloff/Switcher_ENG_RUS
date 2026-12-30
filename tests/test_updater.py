@@ -2,6 +2,7 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -178,6 +179,33 @@ def test_download_checks_what_it_got(server, tmp_path):
     with pytest.raises(updater.UpdateError, match="404"):
         updater.download(make_release(base, "SwitcherSetup-9.exe", b"MZ"), folder=tmp_path)
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_an_antivirus_holding_the_installer_is_waited_for(server, tmp_path, monkeypatch):
+    # the user's screenshot: «Скачиваю версию 0.9.11: 36 из 36 МБ», every button grey, and nothing more
+    files, base = server
+    data = files["/SwitcherSetup-1.2.3.exe"] = b"MZ" + b"\0" * 1000
+    release = make_release(base, "SwitcherSetup-1.2.3.exe", data)
+    (tmp_path / "SwitcherSetup-1.0.0.exe").write_bytes(b"old, and held too")
+    replace, tries = os.replace, []
+
+    def held(source, target):
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError(13, "used by another process")
+        replace(source, target)
+
+    monkeypatch.setattr(updater.os, "replace", held)
+    monkeypatch.setattr(updater.time, "sleep", lambda seconds: None)
+    unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(PermissionError(13, "held"))
+                        if self.name == "SwitcherSetup-1.0.0.exe" else unlink(self, missing_ok))
+    assert updater.download(release, folder=tmp_path).read_bytes() == data and len(tries) == 3
+
+    monkeypatch.setattr(updater, "HELD_FOR", 0.0)
+    tries.clear()
+    with pytest.raises(updater.UpdateError, match="держит другая программа"):
+        updater.download(release, folder=tmp_path)
 
 
 def test_helper_waits_installs_and_relaunches():

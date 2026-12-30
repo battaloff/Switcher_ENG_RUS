@@ -11,6 +11,7 @@ installer and starts Switcher again.  Settings and everything learned live in
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -225,7 +226,7 @@ def download(release: Release, progress: Callable[[int, int], None] | None = Non
     target = folder / release.asset_name
     partial = folder / (release.asset_name + ".part")
     digest = hashlib.sha256()
-    done = 0
+    done, start = 0, b""
     try:
         with urllib.request.urlopen(_request(release.asset_url, "application/octet-stream"),
                                     timeout=timeout) as response, open(partial, "wb") as out:
@@ -236,6 +237,7 @@ def download(release: Release, progress: Callable[[int, int], None] | None = Non
                     break
                 out.write(chunk)
                 digest.update(chunk)
+                start = start or chunk[:2]
                 done += len(chunk)
                 if progress:
                     progress(done, total)
@@ -245,22 +247,42 @@ def download(release: Release, progress: Callable[[int, int], None] | None = Non
     except (urllib.error.URLError, OSError) as exc:
         partial.unlink(missing_ok=True)
         raise UpdateError(f"не удалось скачать установщик ({getattr(exc, 'reason', exc)})") from None
-    try:
-        if release.size and done != release.size:
-            raise UpdateError("установщик скачался не полностью — попробуйте ещё раз")
-        if release.sha256 and digest.hexdigest() != release.sha256:
-            raise UpdateError("контрольная сумма не совпала: файл повреждён или подменён")
-        with open(partial, "rb") as f:
-            if f.read(2) != b"MZ":
-                raise UpdateError("скачанный файл — не программа Windows")
-    except UpdateError:
-        partial.unlink(missing_ok=True)
-        raise
+    wrong = ""
+    if release.size and done != release.size:
+        wrong = "установщик скачался не полностью — попробуйте ещё раз"
+    elif release.sha256 and digest.hexdigest() != release.sha256:
+        wrong = "контрольная сумма не совпала: файл повреждён или подменён"
+    elif start != b"MZ":
+        wrong = "скачанный файл — не программа Windows"
+    if wrong:
+        with contextlib.suppress(OSError):
+            partial.unlink()
+        raise UpdateError(wrong)
     for old in folder.glob("SwitcherSetup-*.exe"):  # keep only the installer in use
         if old.name != target.name:
-            old.unlink(missing_ok=True)
-    os.replace(partial, target)
+            with contextlib.suppress(OSError):      # one held by another program stays until the next update
+                old.unlink()
+    _rename(partial, target)
     return target
+
+
+HELD_FOR = 30.0  # seconds: how long an antivirus may look at a program that has just been written
+
+
+def _rename(partial: Path, target: Path) -> None:
+    """The finished file gets its name.  Windows does not allow that while another program (mostly an antivirus) holds
+    the file; up to 0.9.12 the download ended there without a word, and the page stood at «36 из 36 МБ» for good."""
+    deadline = time.monotonic() + HELD_FOR
+    while True:
+        try:
+            os.replace(partial, target)
+            return
+        except OSError as exc:
+            if time.monotonic() >= deadline:
+                raise UpdateError("установщик скачан, но его держит другая программа, скорее всего антивирус — "
+                                  f"попробуйте ещё раз через минуту ({exc})") from None
+            log.info("the installer is held by another program: %s", exc)
+            time.sleep(0.5)
 
 
 def can_install() -> bool:

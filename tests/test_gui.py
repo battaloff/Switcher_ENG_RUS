@@ -227,6 +227,36 @@ def test_update_downloads_confirms_and_installs(window, monkeypatch, tmp_path):
     assert "перезапустится" in window.update_status.cget("text")
 
 
+@pytest.mark.parametrize("where", ["download", "install"])
+def test_an_update_that_fails_says_so_and_gives_the_buttons_back(window, monkeypatch, tmp_path, where):
+    from switcher import updater
+
+    release = fake_release("0.3.0", "newer")
+    monkeypatch.setattr(updater, "can_install", lambda: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, text, **k: True)
+
+    def fails(*args, **kwargs):
+        raise PermissionError(13, "used by another process")
+
+    def download(rel, progress=None):
+        progress(30, 30)
+        return tmp_path / "SwitcherSetup-0.3.0.exe"
+
+    monkeypatch.setattr(updater, "download", fails if where == "download" else download)
+    monkeypatch.setattr(window.app, "install_update", fails, raising=False)
+    window.show_releases([release])
+    window.choose_release(release)
+    for _ in range(50):
+        while not window.ui._calls.empty():
+            window.ui._calls.get_nowait()()
+        if "Не получилось" in window.update_status.cget("text"):
+            break
+        window.after(20)
+        window.update()
+    assert "used by another process" in window.update_status.cget("text")
+    assert all(b.cget("state") == "normal" for b in [*window.release_buttons, window.check_button])
+
+
 def test_rollback_is_offered_but_can_be_declined(window, monkeypatch):
     from switcher import updater
 

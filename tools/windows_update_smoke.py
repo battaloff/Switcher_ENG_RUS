@@ -7,7 +7,8 @@
 2. Real versions, when another version is published on GitHub: install that
    version, update the running app to the fresh build, then roll back to the
    published one.  Each step must end with the right version installed and
-   running, and the settings untouched.
+   running, and the settings untouched.  The downloaded installer is held by
+   another program for a moment, as an antivirus does: the download must wait.
 
     python tools/windows_update_smoke.py
 """
@@ -15,10 +16,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import winreg
@@ -125,10 +128,33 @@ def published_other_version() -> updater.Release | None:
     return next((r for r in releases if r.version != __version__ and r.key >= (0, 2, 0)), None)
 
 
+def hold(part: Path, size: int) -> None:
+    """What an antivirus does to a program that has just been written: Windows lets nobody rename it meanwhile."""
+    while not part.exists():
+        time.sleep(0.02)
+    with open(part, "rb"):
+        while part.stat().st_size < size:
+            time.sleep(0.02)
+        time.sleep(3)
+
+
 def between_versions(setup: Path, other: updater.Release) -> None:
     folder = Path(tempfile.mkdtemp(prefix="switcher-published-"))
+    refused = []
+
+    class Refused(logging.Handler):
+        def emit(self, record):
+            refused.append(record.getMessage())
+
+    logger = logging.getLogger("switcher.updater")
+    logger.setLevel(logging.INFO)
+    logger.addHandler(Refused())
+    threading.Thread(target=hold, args=(folder / f"{other.asset_name}.part", other.size), daemon=True).start()
     published = updater.download(other, folder=folder)
     print(f"downloaded published {other.version} ({published.stat().st_size / 1_048_576:.0f} MB, checksum ok)")
+    if not refused:
+        raise SystemExit("FAIL: Windows let the held installer be renamed: the check of a held file shows nothing")
+    annotate("notice", f"an installer held by another program was waited for: refused {len(refused)} times, {refused[0]}")
     install(published)
     if installed_version() != other.version:
         raise SystemExit(f"FAIL: installed {installed_version()}, expected {other.version}")

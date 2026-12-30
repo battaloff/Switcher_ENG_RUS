@@ -1908,7 +1908,9 @@ class SettingsWindow(ctk.CTkToplevel):
         def work():
             try:
                 setup = updater.download(release, progress=progress)
-            except updater.UpdateError as exc:
+            except Exception as exc:  # whatever it is, the page must say so and give its buttons back
+                if not isinstance(exc, updater.UpdateError):
+                    log.exception("the update was not downloaded")
                 message = f"Не получилось: {exc}."
                 self.ui.call(lambda: self.winfo_exists() and self._download_failed(message))
                 return
@@ -1920,7 +1922,8 @@ class SettingsWindow(ctk.CTkToplevel):
         if total:
             self.update_progress.set(done / total)
             self.update_status.configure(text=f"Скачиваю версию {release.version}: {done / 1_048_576:.0f} из "
-                                              f"{total / 1_048_576:.0f} МБ")
+                                              f"{total / 1_048_576:.0f} МБ" if done < total else
+                                              f"Версия {release.version} скачана, готовлю установку…")
 
     def _download_failed(self, message: str) -> None:
         self.update_progress.pack_forget()
@@ -1932,7 +1935,11 @@ class SettingsWindow(ctk.CTkToplevel):
         self.update_progress.set(1)
         self.update_status.configure(text=f"Устанавливаю версию {release.version}. Switcher перезапустится сам.")
         self.update_idletasks()
-        self.app.install_update(release, setup)
+        try:
+            self.app.install_update(release, setup)
+        except Exception as exc:
+            log.exception("the update was not started")
+            self._download_failed(f"Не получилось запустить установку: {exc}.")
 
     def _restyle(self, _mode: str | None = None) -> None:
         """Plain Tk and ttk widgets do not follow CustomTkinter's light/dark colours by themselves."""
