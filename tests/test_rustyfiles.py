@@ -69,3 +69,13 @@ def test_the_folder_shown_in_a_window():
     assert [rustyfiles.folder(text, hwnd) for hwnd in (901, 902, 999)] == [None, None, None]
     with pytest.raises(rustyfiles.SwitchedOff):
         rustyfiles.folder('{"version":1,"enabled":false}', 900)
+
+
+def test_its_settings_tell_whether_the_files_are_counted():
+    unpacked = r"D:\rf\current\rustyfiles.exe"
+    roaming = r"C:\Users\Оператор\AppData\Roaming"
+    assert rustyfiles.settings_file(unpacked, roaming, lambda path: path == r"D:\rf\.portable") == r"D:\rf\data\settings.toml"
+    installed = r"C:\Users\Оператор\AppData\Local\rustyfiles\current\rustyfiles.exe"
+    assert rustyfiles.settings_file(installed, roaming, lambda path: False) == roaming + r"\rustyfiles\settings.toml"
+    assert rustyfiles.counts_files("") and rustyfiles.counts_files('language = "ru-RU"\nshow_statusbar = true\n')
+    assert not rustyfiles.counts_files('language = "ru-RU"\r\nshow_statusbar = false\r\n[keybindings]\r\n')

@@ -91,6 +91,20 @@ while ($true) {{
 """
 
 
+class Told(logging.Handler):
+    """What Switcher writes of its panel, and all its complaints, among what the check says."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        text = record.getMessage()
+        if record.levelno >= logging.WARNING or text.startswith("save bar"):
+            error = record.exc_info and record.exc_info[1]
+            where = error and error.__traceback__
+            while where and where.tb_next:
+                where = where.tb_next
+            say(f"       {time.strftime('%M:%S')} {text[:300]}"
+                + (f" {type(error).__name__}: {error} ({Path(where.tb_frame.f_code.co_filename).name}:{where.tb_lineno})" if where else ""))
+
+
 def say(text: str) -> None:
     print(text, flush=True)
     lines.append(text)
@@ -307,6 +321,7 @@ class Check:
         self.panel = savebar_ui.start_save_bar(self.root, self.app)
         self.system, self.places, self.done = self.panel.system, [], threading.Event()
         logging.getLogger("switcher").setLevel(logging.INFO)
+        logging.getLogger("switcher").addHandler(Told())
 
     # -- Tk's thread
 
@@ -420,7 +435,8 @@ class Check:
         script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_new_folder,
-                     self.a_wide_window, self.a_question, self.other_windows, self.hangs, self.windows_own):
+                     self.another_size, self.a_question, self.other_windows, self.hangs, self.without_the_count,
+                     self.windows_own):
             try:
                 part()
             except Exception as exc:
@@ -495,8 +511,9 @@ class Check:
         say(f"     said: {self.said}")
 
     def already_in_pdf(self) -> None:
-        dialog = self.ask("save", self.order / "PDF")
+        dialog = self.ask("save", self.order / "PDF")            # (the last one was left in the Russian layout)
         self.panel_is_on(dialog)
+        check(self.user.layout(dialog) == "EN", f"a new save window is in the English layout: {self.user.layout(dialog)}")
         took = self.press(0)
         there = self.clipboard()
         check(there == ORDER, f"in «PDF» the name of the folder around it is copied: {there!r} in {took:.2f} s")
@@ -537,22 +554,42 @@ class Check:
         check(got == rf"OK {self.other}\{NAME}", f"… and the file's own was left alone: {got!r}")
         say(f"     said: {self.said}")
 
-    def a_wide_window(self) -> None:
-        import shutil
-
-        shutil.rmtree(self.order / "PDF")
-        dialog = self.ask("save", self.order)
-        width = self.user.user32.GetSystemMetrics(0)
-        self.user.user32.SetWindowPos(dialog, None, 10, 60, width - 40, 640, 0x0004)
+    def resized(self, dialog: int, width: int) -> None:
+        self.user.user32.SetWindowPos(dialog, None, 10, 60, width, 640, 0x0004)
         time.sleep(1.5)
         self.panel_is_on(dialog)
         time.sleep(1)
-        say(f"     {width - 40} wide: {self.panel.where}, the buttons at {self.places}; it tells {self.seen(dialog)}")
-        check(self.panel.where == ("inside" if width > 1500 else "above"), f"the panel is {self.panel.where}")
+        say(f"     {width} wide: {self.panel.where}, the buttons at {self.places}; it tells {self.seen(dialog)}")
+
+    def another_size(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.order / "PDF", ignore_errors=True)
+        dialog = self.ask("save", self.order)
+        for width, where, index in ((740, "above", 3), (self.user.user32.GetSystemMetrics(0) - 40, "inside", 1)):
+            self.resized(dialog, width)
+            check(self.panel.where == where, f"the panel is {self.panel.where}")
+            if where == "above":
+                self.picture("small", dialog)
+            took, label = self.press(index), ["", "PANCH", "", "ОБЖИГ"][index]
+            check(self.clipboard() == f"{ORDER} {label}" and self.title(dialog) == "PDF",
+                  f"«{label}» there: {self.clipboard()!r}, {self.title(dialog)!r} in {took:.2f} s")
+            self.unharmed(dialog, "… and")
+            self.user.key(UP_ARROW, ALT)
+            until(lambda: self.title(dialog) == ORDER, 5)
+
+    def without_the_count(self) -> None:
+        """RustyFiles can leave out the row the panel stands in («Показывать строку состояния»)."""
+        subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
+        settings = self.program.parent.parent / "data" / "settings.toml"
+        kept = [line for line in settings.read_text(encoding="utf-8").splitlines() if not line.startswith("show_statusbar")]
+        settings.write_text("\n".join(["show_statusbar = false", *kept]), encoding="utf-8")
+        dialog = self.ask("save", self.order)
+        there = self.panel_is_on(dialog)
+        check(there and self.panel.where == "above", f"without that row the panel is {self.panel.where}")
+        self.resized(dialog, self.user.user32.GetSystemMetrics(0) - 40)
+        check(self.panel.where == "inside", f"… and in a wide window {self.panel.where}")
         self.picture("wide", dialog)
-        took = self.press(3)
-        check(self.clipboard() == f"{ORDER} ОБЖИГ" and self.title(dialog) == "PDF", f"«ОБЖИГ» there: {self.clipboard()!r} in {took:.2f} s")
-        self.unharmed(dialog, "… and")
 
     def a_question(self) -> None:
         """«… уже есть. Заменить?»: a button of the panel must not answer it."""
@@ -574,13 +611,12 @@ class Check:
     def other_windows(self) -> None:
         from switcher.platform import win_rustyfiles_save
 
-        for kind in ("open", "folder", "bare"):
+        for kind in ("open", "folder", "bare"):                  # (bare: saving, by a program that names no window of its own)
             dialog = self.ask(kind, self.order, NAME if kind == "bare" else "")
             time.sleep(3)
             say(f"     {kind}: {self.describe(dialog)}")
             say(f"     … for a program: {win_rustyfiles_save.is_for_a_program(dialog)}; it tells {self.seen(dialog)}")
-            if kind != "bare":
-                check(not self.panel.dialog, f"no panel in the window of «{kind}»")
+            check((self.panel.dialog == dialog) is (kind == "bare"), f"the panel is there: {bool(self.panel.dialog)}")
             self.user.close(dialog)
         from switcher.platform import win_rustyfiles
 

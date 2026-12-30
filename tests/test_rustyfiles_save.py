@@ -286,8 +286,8 @@ def test_the_tip_presses_nothing():
     assert not window.pressed
 
 
-def seen(title="Сохранить как — chrome", asks="Имя файла:", button="Сохранить", window=(147, 91, 878, 636)):
-    return Seen(title, asks, button, NAME, window, (229, 526, 844, 560), (625, 571, 729, 607))
+def seen(title="Сохранить как — chrome", asks="Имя файла:", button="Сохранить", window=(147, 91, 878, 636), counts=True):
+    return Seen(title, asks, button, NAME, window, (229, 526, 844, 560), (625, 571, 729, 607), counts)
 
 
 @pytest.mark.parametrize("title, asks, button, saves", [
@@ -307,19 +307,34 @@ def test_only_a_window_that_saves_a_file_gets_the_panel(title, asks, button, sav
     assert seen(title, asks, button).saves is saves
 
 
-def test_the_panel_is_in_the_lowest_row_when_there_is_room_and_above_the_window_when_not():
-    size = (412, 28)
+def place(window, moved=None, size=(412, 24), counts=True):
+    """Where the panel of that size stands; the window tells of its parts when it is at ``window``, and is ``moved`` then."""
+    g = seen(window=window, counts=counts).geometry(moved or window, 1.0)
+    return savebar.place_bar(g.dialog, g.row, g.after_x, size, "inside", g.scale, reserve=g.reserve, at_right=g.at_right)
 
-    def place(window, moved=None, scale=1.0):
-        it = seen(window=window)
-        g = it.geometry(moved or window, scale)
-        return savebar.place_bar(g.dialog, g.row, g.after_x, size, "inside", g.scale, reserve=g.reserve)
 
-    assert place((147, 91, 878, 636)) == (155, 59, "above")            # 731 wide: 12 are free
+def test_the_panel_stands_over_the_name_box_right_of_the_number_of_files():
+    # the window as it opens on a screen of 1920×1080 (tools/windows_rustyfiles_save_check.py): «2 элемента» at y 718…749
+    it = Seen("Сохранить как — powershell", "Имя файла:", "Сохранить", NAME, (403, 166, 1517, 873), (485, 763, 1483, 797),
+              (1264, 808, 1368, 844))
+    assert it.geometry(it.window, 1.0).row == (485, 717, 1483, 749)
+    twice = Seen(it.title, it.asks, it.button, NAME, *(tuple(2 * at for at in part) for part in (it.window, it.name_box, it.save)))
+    assert twice.geometry(twice.window, 2.0).row == (970, 1434, 2966, 1498)
+    # it keeps to the right end; in a small window the number needs its room, and the panel is over the window
+    window = (147, 91, 878, 636)
+    assert place(window, (0, 0, 1500, 900)) == (1500 - (878 - 844) - 412, 900 - (636 - 526) - 14 - 32 + 4, "inside")
+    assert place(window) == (155, 63, "above")
+    assert place(window, (0, 0, 828, 900))[2] == "inside" and place(window, (0, 0, 827, 900))[2] == "above"
+
+
+def test_with_the_number_of_files_switched_off_the_panel_is_in_the_lowest_row_if_there_is_room():
+    window, size = (147, 91, 878, 636), (412, 28)
+    assert place(window, counts=False, size=size) == (155, 59, "above")            # 731 wide: 12 are free
     # the same window made wider and moved: its parts are asked for anew, or go with its corners until then
-    x, y, where = place((147, 91, 878, 636), (0, 0, 1500, 900))
+    x, y, where = place(window, (0, 0, 1500, 900), size, counts=False)
     assert where == "inside" and (x, y) == (82 + 384, 835 + 4)
     right = 1500 - (878 - 625)
     assert x + size[0] <= right - 12
-    assert place((147, 91, 878, 636), (0, 0, 1500 - (right - 12 - x - size[0]), 900))[2] == "inside"
-    assert place((147, 91, 878, 636), (0, 0, 1499 - (right - 12 - x - size[0]), 900))[2] == "above"
+    least = 1500 - (right - 12 - x - size[0])
+    assert place(window, (0, 0, least, 900), size, counts=False)[2] == "inside"
+    assert place(window, (0, 0, least - 1, 900), size, counts=False)[2] == "above"

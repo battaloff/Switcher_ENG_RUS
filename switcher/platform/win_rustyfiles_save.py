@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import os
 import threading
 from collections.abc import Callable
 from ctypes import wintypes
 
+from .. import rustyfiles
 from ..rustyfiles_save import NAME_BOX, SAVE, SaveWindow, Seen
 from ..savebar import Geometry, Rect
 from . import win_lists
 from .win_clipboard import Selection, System
-from .win_rustyfiles import is_rustyfiles
+from .win_rustyfiles import is_rustyfiles, program_of
 from .win_savebar import (
     KEYUP,
     MK_LBUTTON,
@@ -34,6 +36,8 @@ from .win_uia import Asker, Automation
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
 user32.GetWindow.restype = wintypes.HWND
+user32.GetPropW.argtypes = (wintypes.HWND, wintypes.LPCWSTR)
+user32.GetPropW.restype = wintypes.HANDLE
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
 user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
 user32.IsWindowVisible.argtypes = (wintypes.HWND,)
@@ -53,12 +57,23 @@ def _process(hwnd: int) -> int:
 
 def is_for_a_program(hwnd: int) -> bool:
     """A window of RustyFiles another program has asked for (to save, to open, to choose a folder): it belongs to a window of
-    that program.  Its ordinary windows belong to none, its menus to one of its own; neither is ever asked about its parts,
-    for from then on it would tell other programs of all it draws."""
+    that program, or, when the program has named none, carries the mark of a window whose messages somebody else hears too
+    (the part of RustyFiles that tells of the window: ``Seen``).  Its ordinary windows have neither, its menus belong to one of
+    its own; those are never asked about their parts, for from then on they would tell other programs of all they draw."""
     if not is_rustyfiles(hwnd):
         return False
     owner = int(user32.GetWindow(hwnd, GW_OWNER) or 0)
-    return bool(owner) and _process(owner) != _process(hwnd)
+    return _process(owner) != _process(hwnd) if owner else bool(user32.GetPropW(hwnd, "UxSubclassInfo"))
+
+
+@functools.lru_cache(maxsize=20)
+def _counts_files(hwnd: int) -> bool:
+    file = rustyfiles.settings_file(program_of(hwnd), os.environ.get("APPDATA", ""), os.path.isfile)
+    try:
+        with open(file, encoding="utf-8", errors="replace") as settings:
+            return rustyfiles.counts_files(settings.read())
+    except OSError:
+        return True
 
 
 def _seen(automation: Automation, hwnd: int) -> Seen | None:
@@ -69,7 +84,7 @@ def _seen(automation: Automation, hwnd: int) -> Seen | None:
     box, save = parts[NAME_BOX], parts[SAVE]
     if box.place[3] > save.place[1]:               # beside one another: before it is drawn it only guesses where they are
         return None
-    return Seen(title, box.name, save.name, box.value, window, box.place, save.place)
+    return Seen(title, box.name, save.name, box.value, window, box.place, save.place, _counts_files(hwnd))
 
 
 _asker: Asker[Seen] = Asker(_seen)
@@ -89,9 +104,9 @@ class Keys:
     def __init__(self, hwnd: int):
         self.hwnd = hwnd
         self._windows = WindowsSaveDialogs()
+        self.type, self.let_go = self._windows._type, self._windows._keys_released
         self._selection = Selection(lambda _: self.press("ctrl", "c"), self.type, System(str))
         self.copy, self.put_back = self._selection.copy, self._selection.put_back
-        self.type, self.let_go = self._windows._type, self._windows._keys_released
 
     def in_front(self) -> bool:
         return self._windows.foreground() == self.hwnd

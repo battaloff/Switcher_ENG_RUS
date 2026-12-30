@@ -49,6 +49,7 @@ class Seen:
     window: Rect     # where the window was then …
     name_box: Rect   # … its name box, over the whole width of its lower part …
     save: Rect       # … and «Сохранить», in the row below that
+    counts: bool = True    # the row that counts the files, over the name box, is switched on
 
     @property
     def saves(self) -> bool:
@@ -64,12 +65,19 @@ class Seen:
         return part[0] + across, part[1] + down, part[2] + across, part[3] + down
 
     def geometry(self, window: Rect, scale: float) -> Geometry:
-        """The lowest row: its three square buttons and the file type (each 36 high, the type 240 wide, 12 between them), what
-        is free after them in a wide window, «Сохранить» and «Отмена»."""
-        left = self.moved(self.name_box, window)[0]
-        right, top, _, bottom = self.moved(self.save, window, right=True)
-        pixels = (bottom - top) / 36
-        return Geometry(window, (left, top, right, bottom), left + round(384 * pixels), scale, reserve=round(12 * pixels))
+        """Where the panel stands: right over the name box, at the right end of the row that counts the files (32 high; the
+        counts take up to 300 from the left).  That row can be switched off.  Then in the lowest one, after its three square
+        buttons and the file type (each 36 high, the type 240 wide, 12 between them): there is room in a wide window."""
+        left, name_top, _, _ = self.moved(self.name_box, window)
+        right = self.moved(self.name_box, window, right=True)[2]
+        save_left, save_top, _, save_bottom = self.moved(self.save, window, right=True)
+        pixels = (save_bottom - save_top) / 36
+        if self.counts:
+            bottom = name_top - round(14 * pixels)
+            return Geometry(window, (left, bottom - round(32 * pixels), right, bottom), left + round(300 * pixels), scale,
+                            reserve=0, at_right=True)
+        return Geometry(window, (left, save_top, save_left, save_bottom), left + round(384 * pixels), scale,
+                        reserve=round(12 * pixels))
 
 
 def _same(a: str, b: str) -> bool:

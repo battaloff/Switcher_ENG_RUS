@@ -8,6 +8,9 @@ selected in each, and takes nothing in return.  platform/win_rustyfiles.py reads
 from __future__ import annotations
 
 import json
+import ntpath
+import re
+from collections.abc import Callable
 
 from .ctp import Refusal
 
@@ -65,6 +68,19 @@ def folder(answer: str, hwnd: int) -> str | None:
 def shown(title: str) -> str:
     """The folder open in a window by its title, «AKVAREL     4 pl - rustyfiles» (its settings can leave its name out)."""
     return title.removesuffix(f" - {NAME}")
+
+
+def settings_file(program: str, roaming: str, is_file: Callable[[str], bool]) -> str:
+    """Where the copy ``program`` keeps its settings: beside it when it was unpacked, not installed (``roaming``: %APPDATA%)."""
+    folder, current = ntpath.split(ntpath.dirname(program))
+    if current.lower() == "current" and is_file(ntpath.join(folder, ".portable")):
+        return ntpath.join(folder, "data", "settings.toml")
+    return ntpath.join(roaming, NAME, "settings.toml")
+
+
+def counts_files(settings: str) -> bool:
+    """Whether its windows have the lowest row, «12 элементов» (it is there unless switched off)."""
+    return not re.search(r"^show_statusbar\s*=\s*false", settings, re.MULTILINE)
 
 
 def plain(path: str) -> str:

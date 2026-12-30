@@ -125,7 +125,7 @@ class SaveBarPanel:
         self._build(buttons, geometry, front)
         after = None if geometry.after_x is None else geometry.after_x + round(max(0, config.gap) * geometry.scale)
         x, y, self.where = place_bar(geometry.dialog, geometry.row, after, self.size, config.place, geometry.scale,
-                                     reserve=geometry.reserve)
+                                     reserve=geometry.reserve, at_right=geometry.at_right)
         self._show(front, x, y)
 
     def _is_save_dialog(self, hwnd: int) -> bool:
