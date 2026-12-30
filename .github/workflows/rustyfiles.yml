@@ -23,6 +23,10 @@ jobs:
   rustyfiles:
     runs-on: windows-latest
     timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]  # what depends on the moment does not show every time
     steps:
       - uses: actions/checkout@v4
         with:

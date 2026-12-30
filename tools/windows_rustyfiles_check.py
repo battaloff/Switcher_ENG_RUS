@@ -226,8 +226,15 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
             source.write_text(F8_SCRIPT.replace("{log}", str(log))
                               + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
 
+            busy: list[float] = []
+
             def told() -> list[str]:
-                return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                while True:
+                    try:
+                        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                    except PermissionError:                      # the script is writing it at this very moment
+                        busy.append(time.monotonic())
+                        time.sleep(0.01)
 
             began = time.monotonic()
             script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
@@ -248,6 +255,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
                 check(right == PRESSES, f"F8 renames the folder and F9 right after it sees the new one, {where}: "
                                         f"{right} of {PRESSES}; the first F8 took {times[0]:.2f} s, the longest {max(times):.2f} s")
                 check(times[0] < 1.5, f"the first F8 does not keep anyone waiting, {where}")
+            say(f"     the script was writing its log when it was read: {len(busy)} times")
             picture("4 after F8")
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
@@ -260,6 +268,8 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         backend.stop()
         subprocess.run(["net", "share", f"orders{os.getpid()}", "/delete", "/y"], capture_output=True, check=False)
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
+        if sys.exc_info()[0]:
+            check(False, f"the check itself: {sys.exc_info()[0].__name__}: {sys.exc_info()[1]}")
         say(f"     {len(took)} answers, the longest {max(took, default=0) * 1000:.0f} ms (switched off: it waits 0.4 s)")
         say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
         if os.environ.get("GITHUB_ACTIONS") == "true":           # (10 annotations of a kind, 4 KB each, are kept)
