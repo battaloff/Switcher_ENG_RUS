@@ -110,6 +110,8 @@ class Busy(Window):
             self.early.keeps(False, key, DIALOG)
             self.waits.add(key)
             return
+        if key == LETTER:                                  # the user is at something else: Enter after it is a new one
+            self.waits.clear()
         assert key != ENTER or key not in self.waits, "the same Enter twice"
         self.entered = self.entered or key == ENTER
         self._comes(self.keyboard, lambda: self.focus == "question" or act())

@@ -181,6 +181,10 @@ the file when the user had clicked elsewhere meanwhile, and so did the file name
 resort up to 0.9.9 — it tries again instead, and never presses «Сохранить»), `savebar_ui.py` (a non-activating Tk
 strip on the Tk thread that polls the foreground window; button work runs on its own thread). Its hotkeys are
 swallowed in `WindowsBackend._hook_filter` only while its dialog is in front. Settings: `Config.save_bar`.
+Ctrl+V and Enter pressed before a button has done its work wait for it (`savebar_early.py`, pure; its docstring has the
+rules): the keyboard hook keeps them (`_early_key`), the window gets them once the caret is before the file name, and they
+are forgotten when "PDF" could not be opened. Up to 0.9.19 the copied name took the place of the file's name, or went into
+the address box, for a third of a second after every button (measured on both kinds of windows).
 RustyFiles can draw the save windows of other programs (its switch «rustyfiles в окнах «Открыть» и «Сохранить»», off by
 default); the panel is there too («Да, сделай эти кнопки и в окне RustyFiles»). Nothing in that window is a control:
 `rustyfiles_save.py` (pure; its docstring tells which keys save the file or rename it there) goes by its keys — Ctrl+L and
@@ -188,8 +192,9 @@ Ctrl+C read the folder, «PDF\» typed there and Ctrl+Enter open it — and `pla
 side and `SaveDialogs`, which gives the panel either kind of window. What the window is for, the file's name and the places of
 the name box and «Сохранить» come through UI Automation (`platform/win_uia.py`, ctypes, on a thread of its own: neither the
 panel nor the keyboard hook may wait for a busy program); an ordinary window of RustyFiles is never asked that way.
-`tests/test_rustyfiles_save_random.py` plays a window that hangs and a hasty user against the buttons: it found file names lost
-in ways nobody had thought of, so run it longer after a change there (`python tests/test_rustyfiles_save_random.py 1 60`).
+`tests/test_rustyfiles_save_random.py` plays a window that hangs and a user who does not wait against the buttons: it found
+file names lost in ways nobody had thought of, so run it longer after a change there
+(`python tests/test_rustyfiles_save_random.py 1 60`).
 
 **«Подсчёт пластин».** F8 / Shift+F8 on order folders in Explorer or RustyFiles (`ctp_ui.CrmKeys._count`, `ctp_plates`):
 the plates by the names of the PDFs, written into the folder's name. The rules are the user's own AutoHotkey v1 script,

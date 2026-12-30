@@ -58,6 +58,8 @@ class Dialog:
 
     # -- the window
     def comes(self, key):
+        if key.vk == 0xA2:
+            return
         if not self.caret_is_there or key in (ESC, F5):
             self.elsewhere.append(key)
         elif key.vk == VK_RETURN:
@@ -170,6 +172,20 @@ def test_twice_is_once_when_the_first_has_just_come_too(dialog):
     assert dialog.saved.pop() and dialog.is_over()
     dialog.press(ENTER)
     assert dialog.saved[1:] == [COPIED + "maket.pdf"] * 2
+
+
+@pytest.mark.parametrize("other", [Key(frozenset(), 0x25), Key(frozenset(), ord("Q")), ESC, Key(frozenset({"ctrl"}), ord("A"))],
+                         ids=["an arrow", "a letter", "Esc", "Ctrl+A"])
+def test_twice_with_another_key_between(dialog, other):
+    """The user has seen what the first ones did."""
+    dialog.works(CTRL_V, ENTER)
+    dialog.press(Key(frozenset(), 0xA2), F5, ENTER, CTRL_V)            # (0xA2: Ctrl itself)
+    assert dialog.saved == [COPIED + "maket.pdf"] and dialog.elsewhere == [F5]
+    dialog.press(other, ENTER)
+    assert len(dialog.saved) == 2
+    dialog.name = "maket.pdf"
+    dialog.press(CTRL_V)
+    assert dialog.name == COPIED + "maket.pdf"
 
 
 def test_enter_does_not_come_when_nothing_was_pasted(dialog):

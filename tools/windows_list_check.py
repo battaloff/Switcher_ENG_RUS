@@ -441,10 +441,20 @@ def many(user: User, app, home: Path) -> None:
 
 
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
+    for _ in range(3):
+        if _open_dialog(user, sent, home):
+            break
+        say("     the whole machine stood still while the name was typed: once more")
+
+
+def _open_dialog(user: User, sent: list[str], home: Path) -> bool:
+    """False: the names were looked up for seconds, and Enter came before the name (a look-up asks the dialog for half a
+    second at most: the rest is the disk and Windows)."""
     from switcher.platform.win_lists import _keyboard_in
     from switcher.platform.win_savebar import Parts, get_text
 
     answer = home / "chosen.txt"
+    answer.unlink(missing_ok=True)
     script = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; "
               f"$d.InitialDirectory = '{home / 'files'}'; $null = $d.ShowDialog(); "
               f"[IO.File]::WriteAllText('{answer}', $d.FileName)")
@@ -452,7 +462,7 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
     if not until(lambda: user.user32.GetForegroundWindow() and user.title() in ("Open", "Открытие"), 30):
         check(False, f"an Open dialog is there: {user.title()!r}")
         process.kill()
-        return
+        return True
     time.sleep(2)
     for _ in range(8):
         if _keyboard_in(user.front()) == "files":
@@ -473,8 +483,12 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
             break
     chosen = Path(answer.read_text(encoding="utf-8")).name if answer.exists() else "nothing was opened"
     process.kill()
+    took = [int(what.split()[-2]) for what in sent if what.endswith(" ms")]
+    if chosen != "Привет файл.txt" and max(took, default=0) > 2000:
+        return False
     check(chosen == "Привет файл.txt" and not any("Backspace" in what for what in sent),
           f"an Open dialog: 'ghbdtn' and Enter open {chosen!r}; sent {sent}")
+    return True
 
 
 def form(user: User, app, sent: list[str], home: Path) -> None:

@@ -12,8 +12,8 @@ Now both wait for the button, and so do the keys of the text that are pressed af
 - If the button could not do its work, which it says, they are forgotten: Enter would save the file somewhere else.
 - Enter comes only when Ctrl+V has changed the file name, and nothing comes after it.
 - Pressed again and again, both are once: the first one seemed to have done nothing.  Also right after the window has got them,
-  until there is a second without them: a second Enter would be a yes to RustyFiles' «… уже есть. Заменить?», a question
-  nobody has seen yet.
+  until there is a second without them, or a key of another kind: a second Enter would be a yes to RustyFiles' «… уже есть.
+  Заменить?», a question nobody has seen yet.
 - Everything else goes its way at once, as before.  So does Esc, and what waited is forgotten then.
 
 Pure: the hook is in platform/windows.py, the windows are in platform/win_savebar.py and win_rustyfiles_save.py.
@@ -103,18 +103,27 @@ class EarlyKeys:
                 return True
             self._spent = {kind: end for kind, end in self._spent.items() if now <= end}
             at_work = bool(self._works) and now <= self._until
-            if front != self._dialog or not at_work and key.kind not in self._spent or key.mods & {"alt", "cmd"}:
+            if front != self._dialog or not (at_work or self._spent) or key.mods & {"alt", "cmd"}:
                 return False
             if key.vk == VK_ESCAPE:
                 self._keys.clear()
-            last = self._keys[-1] if self._keys else None
-            if key.vk not in OF_A_TEXT or last is None and not key.pastes and key.vk != VK_RETURN:
+                self._spent.clear()
+            if key.vk not in OF_A_TEXT:
                 return False
-            self._down[key.vk] = now
-            if not at_work and now <= self._until:
+            if at_work:
+                last = self._keys[-1] if self._keys else None
+                if last is None and not key.kind:
+                    return False
+                if last is None or last.kind != "enter" and not last.kind == key.kind == "paste":
+                    self._keys.append(replace(PASTE) if key.pastes else key)   # (one of its own: ``_next`` tells them apart)
+            elif not key.kind:                         # the user goes on to something else
+                self._spent.clear()
+                return False
+            elif key.kind not in self._spent:
+                return False
+            elif now <= self._until:
                 self._spent[key.kind] = now + LATE
-            elif at_work and (last is None or last.vk != VK_RETURN and not (last.pastes and key.pastes)):
-                self._keys.append(replace(PASTE) if key.pastes else key)       # (one of its own: ``_next`` tells them apart)
+            self._down[key.vk] = now
             return True
 
     def end(self, work: object) -> None:
