@@ -178,7 +178,7 @@ def in_a_list(user: User, sent: list[str], where: str, folder: str, selected) ->
         user.set_layout(layout)
         sent.clear()
         user.types(keys)
-        until(lambda name=name: selected() == [name], 4)
+        until(lambda name=name: selected() == [name], 10)        # (on a busy machine RustyFiles took 2 s for an answer)
         time.sleep(0.5)
         check(selected() == [name] and folder in user.title() and not any("Backspace" in what for what in sent),
               f"{where}: {keys!r} finds {name!r}: on {selected()} in {user.title()!r}; sent {sent}")
@@ -388,7 +388,7 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
           f"an Open dialog: 'ghbdtn' and Enter open {chosen!r}; sent {sent}")
 
 
-def form(user: User, sent: list[str], home: Path) -> None:
+def form(user: User, app, sent: list[str], home: Path) -> None:
     """A form on a web page: Tab goes on to the next field."""
     edge = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"
     page = home / "form.html"
@@ -398,11 +398,13 @@ def form(user: User, sent: list[str], home: Path) -> None:
     until(lambda: "#a#" in user.title(), 30)
     user.set_layout(EN_LAYOUT)
     sent.clear()
+    heard = app.backend.keys_seen
     user.types("yt")                                             # «не»: too short to be known before it is over
     user.key(TAB)
     user.types("ntrcn")                                          # «текст»
-    time.sleep(1)
-    check("yt|текст|#b#" in user.title(), f"a form in Edge, 'yt', Tab, 'ntrcn': {user.title()!r}; sent {sent}")
+    until(lambda: "yt|текст|#b#" in user.title(), 8)             # (Edge starts for the first time: everything is slow)
+    check("yt|текст|#b#" in user.title(), f"a form in Edge, 'yt', Tab, 'ntrcn': {user.title()!r}; sent {sent}; heard "
+                                          f"{app.backend.keys_seen - heard} of 8 presses")
     process.kill()
 
 
@@ -447,7 +449,7 @@ def main(program: str = "") -> None:
     report("plates in Explorer")
     open_dialog(user, sent, home)
     report("an Open dialog")
-    form(user, sent, home)
+    form(user, app, sent, home)
     report("a form")
     if program:
         rustyfiles(user, sent, home, Path(program).resolve())
