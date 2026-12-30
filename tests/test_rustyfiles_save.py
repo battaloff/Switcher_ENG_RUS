@@ -25,10 +25,14 @@ class Window:
         self.now = 0.0
         self.pressed, self.happens = [], {}                # what the user does right after that press
         self.front, self.held, self.click, self.deaf = True, 0.0, False, 0
+        self.late, self.due = 0.0, None                    # it takes Ctrl+L so many seconds later
 
     # -- the clock
     def sleep(self, seconds):
         self.now += seconds
+        if self.due and self.now >= self.due:
+            self.due = None
+            self._open_address_box()
 
     def clock(self):
         return self.now
@@ -52,13 +56,18 @@ class Window:
         return clicked
 
     def click_name_box(self):
-        self.focus, self.caret, self.selected = "name", 3, False
+        if self.focus != "question":
+            self.focus, self.caret, self.selected = "name", 3, False
 
     def click_beside(self):
         self.focus = "list" if self.focus == "address" else self.focus
 
     def in_a_text(self):
-        return self.focus != "list"
+        return self.focus in ("name", "address")
+
+    def ask(self):
+        """The user has pressed «Сохранить», and there is a file of that name: «… уже есть. Заменить?»"""
+        self.focus = "question"
 
     def file_name(self):
         return self.name
@@ -84,7 +93,7 @@ class Window:
     def type(self, text):
         assert self.front, "characters went to another window"
         self.pressed.append(text)
-        if self.focus != "list":                           # (its list hears no characters that are not keys)
+        if self.in_a_text():                               # (its list hears no characters that are not keys)
             old = getattr(self, self.focus)
             new = text if self.selected else old[:self.caret] + text + old[self.caret:]
             setattr(self, self.focus, new)
@@ -93,16 +102,22 @@ class Window:
 
     # -- its keys
     def _ctrl_l(self):
-        if self.deaf:                                      # a question of its own is open over it
+        if self.deaf:                                      # it is busy
             self.deaf -= 1
-        else:
-            self.focus, self.address, self.selected = "address", "" if self.at == "Главная" else self.at, True
+        elif self.late:
+            self.due = self.now + self.late
+        elif self.focus != "question":
+            self._open_address_box()
+
+    def _open_address_box(self):
+        self.focus, self.address, self.selected = "address", "" if self.at == "Главная" else self.at, True
 
     def _ctrl_c(self):
-        if self.selected and self.focus != "list" and getattr(self, self.focus):
+        if self.selected and self.in_a_text() and getattr(self, self.focus):
             self.clipboard, self.came = getattr(self, self.focus), True
 
     def _shift_tab(self):
+        assert self.focus != "question", "another answer is the one for Enter now"
         self.focus = {"address": "name", "name": "list", "list": "address"}[self.focus]
         self.selected = False
         if self.focus == "list" and self.touched:          # the first file is selected, for the keyboard to be seen
@@ -113,7 +128,7 @@ class Window:
             goes_to = ntpath.normpath(ntpath.join(self.at, self.address))
             if goes_to in self.folders:
                 self.at, self.focus = goes_to, "list"
-        elif self.focus == "name":
+        elif self.focus in ("name", "question"):
             self.saved.append(ntpath.join(self.at, self.name))
 
     def _enter(self):
@@ -214,6 +229,48 @@ def test_a_click_meanwhile_and_it_tries_again():
     assert panel.go_into(ORDER + r"\PDF")
     assert window.at == ORDER + r"\PDF" and unharmed(window)
     assert window.pressed.count("ctrl+enter") == 1
+
+
+def test_a_click_in_the_name_box_while_the_folder_is_read():
+    """Shift+Tab from there would go into the list, and the first file's name would take the place of the typed one."""
+    window = Window()
+
+    def clicks():
+        window.focus, window.selected, window.click, window.touched = "name", False, True, True
+
+    window.happens["ctrl+c"] = clicks
+    panel = its(window)
+    assert panel.folder() == (ORDER, "AKVAREL тест     4 pl")
+    assert unharmed(window) and window.focus == "name"
+    assert panel.go_into(ORDER + r"\PDF")
+    assert window.at == ORDER + r"\PDF" and unharmed(window)
+
+
+def test_nothing_is_pressed_into_the_question_whether_to_replace_a_file():
+    window = Window()
+    window.ask()
+    panel = its(window)
+    assert panel.folder() is None and not panel.new_folder()
+    panel.caret_to_start()
+    assert set(window.pressed) == {"ctrl+l"} and unharmed(window) and not window.made and window.now < 3
+    assert window.clipboard == "было" and window.focus == "question"
+
+
+@pytest.mark.parametrize("press", ["ctrl+l", "PDF\\"])
+def test_the_question_comes_up_on_the_way_into_pdf(press):
+    window = Window()
+    panel = its(window)
+    panel.folder()
+    window.happens[press] = window.ask                     # the user has pressed Enter, say
+    assert not panel.go_into(ORDER + r"\PDF", 1.5)
+    assert unharmed(window) and window.at == ORDER and "ctrl+enter" not in window.pressed
+
+
+def test_a_busy_window_is_waited_for():
+    window = Window()
+    window.focus, window.late = "list", 0.4
+    assert its(window).folder() == (ORDER, "AKVAREL тест     4 pl")
+    assert window.pressed == ["ctrl+l", "ctrl+c", "shift+tab"] and unharmed(window)
 
 
 def test_what_the_name_box_took_is_taken_out_of_it_and_nothing_is_saved():

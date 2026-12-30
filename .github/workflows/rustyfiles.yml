@@ -86,3 +86,6 @@ jobs:
       - name: "Picture: … over a small window"
         if: (success() || failure()) && matrix.check == 'save windows' && matrix.windows == 'windows-latest'
         run: python tools/windows_rustyfiles_save_check.py --picture small "${{ runner.temp }}/save"
+      - name: "Picture: … while the window asks something"
+        if: (success() || failure()) && matrix.check == 'save windows' && matrix.windows == 'windows-latest'
+        run: python tools/windows_rustyfiles_save_check.py --picture question "${{ runner.temp }}/save"

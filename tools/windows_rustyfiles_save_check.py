@@ -41,7 +41,7 @@ CLASSES = ("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}", "{C0B4E2F3-BA21-4773-8DBA-3
 SETTINGS = 'language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nquick_setup_closed = true\nbackground_offered = true\n'
 SHIFT, CONTROL, ALT, ENTER, ESCAPE, UP_ARROW = 0x10, 0x11, 0x12, 0x0D, 0x1B, 0x26
 EN_LAYOUT, RU_LAYOUT = "00000409", "00000419"
-ORDER, OTHER, NAME = "AKVAREL тест     4 pl", "ZEBRA     2 pl", "макет.pdf"
+ORDER, OTHER, SHARED, NAME = "AKVAREL тест     4 pl", "ZEBRA     2 pl", "GEPARD     3 pl", "макет.pdf"
 log = logging.getLogger("check")
 lines: list[str] = []
 failed: list[str] = []
@@ -305,13 +305,15 @@ class Check:
         self.program, self.pictures, self.user = program, pictures, User()
         home = self.home = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve() / f"orders-{os.getpid()}"
         self.order, self.other = home / ORDER, home / OTHER
-        for folder in (self.order, self.other):
+        for folder in (self.order, self.other, home / SHARED):
             folder.mkdir(parents=True)
             for name in ("a.pdf", "b.pdf"):
                 (folder / name).write_text("x", encoding="utf-8")
         for folder in (home, program.parent.parent):             # (Python's own temporary folders are its user's alone)
             subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:(OI)(CI)F", "/T", "/Q"], capture_output=True, check=True)
         self.asks, self.answer = home / "asks.txt", home / "answer.txt"
+        self.share = f"orders{os.getpid()}"
+        subprocess.run(["net", "share", f"{self.share}={home}", f"/grant:{os.environ['USERNAME']},full"], capture_output=True, check=True)
         config = Config()
         config.ai.enabled = config.updates.check_automatically = False
         config.save_bar.buttons.append(new_folder_button().to_dict())
@@ -434,7 +436,7 @@ class Check:
         script = self.home / "program.ps1"
         script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
-        for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_new_folder,
+        for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.on_a_share, self.a_new_folder,
                      self.another_size, self.a_question, self.other_windows, self.hangs, self.without_the_count,
                      self.windows_own):
             try:
@@ -463,8 +465,9 @@ class Check:
 
     def a_button(self) -> None:
         dialog = self.ask("save", self.order)
+        began = time.monotonic()
         there = self.panel_is_on(dialog)
-        say(f"     {self.describe(dialog)}")
+        say(f"     {self.describe(dialog)}; the panel came in {time.monotonic() - began:.1f} s")
         say(f"     it tells: {self.seen(dialog)}")
         check(there, f"the panel is there, {self.panel.where}, at {self.panel.position}, {len(self.places)} buttons")
         time.sleep(1)
@@ -490,6 +493,7 @@ class Check:
             (self.order / "PDF" / name).write_text("x", encoding="utf-8")
         dialog = self.ask("save", self.home)
         self.panel_is_on(dialog)
+        time.sleep(2.5)                                          # (Switcher turns a new save window to English)
         self.user.set_layout(dialog, RU_LAYOUT)
         self.click_in_the_list(dialog)
         self.user.key("L", CONTROL)                              # the user goes to the order themselves
@@ -497,7 +501,7 @@ class Check:
         self.user.key(ENTER)
         check(until(lambda: self.title(dialog) == ORDER, 5), f"the order is open: {self.title(dialog)!r}")
         self.click_in_the_list(dialog)
-        say(f"     layout {self.user.layout(dialog)}")
+        check(self.user.layout(dialog) == "RU", f"the user has the Russian layout: {self.user.layout(dialog)}")
         began = time.monotonic()
         self.user.key("3", CONTROL, SHIFT)
         self.idle()
@@ -522,6 +526,20 @@ class Check:
         self.user.types("1")
         got = self.save(dialog)
         check(got == rf"OK {self.order}\PDF\1{NAME}", f"the caret is before the name: {got!r}")
+
+    def on_a_share(self) -> None:
+        order = rf"\\localhost\{self.share}\{SHARED}"
+        dialog = self.ask("save", order)
+        self.panel_is_on(dialog)
+        took = self.press(2)
+        there = self.clipboard()
+        check(there == f"{SHARED} PANCH + ЗАГИБ" and self.title(dialog) == "PDF",
+              f"on a network share: {there!r}, {self.title(dialog)!r} in {took:.2f} s")
+        self.unharmed(dialog, "… and")
+        self.user.key("V", CONTROL)
+        got = self.save(dialog)
+        check(got == rf"OK {order}\PDF\{there}{NAME}", f"… saved there: {got!r}")
+        say(f"     said: {self.said}")
 
     def a_new_folder(self) -> None:
         from PIL import Image
@@ -585,8 +603,8 @@ class Check:
         kept = [line for line in settings.read_text(encoding="utf-8").splitlines() if not line.startswith("show_statusbar")]
         settings.write_text("\n".join(["show_statusbar = false", *kept]), encoding="utf-8")
         dialog = self.ask("save", self.order)
-        there = self.panel_is_on(dialog)
-        check(there and self.panel.where == "above", f"without that row the panel is {self.panel.where}")
+        self.resized(dialog, 1114)                               # (as it opens for the first time)
+        check(self.panel.where == "above", f"without that row the panel is {self.panel.where}")
         self.resized(dialog, self.user.user32.GetSystemMetrics(0) - 40)
         check(self.panel.where == "inside", f"… and in a wide window {self.panel.where}")
         self.picture("wide", dialog)
@@ -600,13 +618,20 @@ class Check:
         got = self.save(dialog)
         front = self.user.front()
         say(f"     the program got {got!r}; in front: {self.describe(front)}; the panel is on it: {self.panel.dialog == front}")
-        for index in "123":
+        self.picture("question", dialog)
+        for index in "1235":
             self.user.key(index, CONTROL, SHIFT)
             self.idle()
         self.unharmed(dialog, "a question about a file that is there already")
         say(f"     said: {self.said}")
-        self.user.key(ESCAPE)
+        self.user.key(ESCAPE)                                    # (of the question alone)
         time.sleep(0.5)
+        self.unharmed(dialog, "… and answered with a no")
+        self.press(0)
+        check(self.clipboard() == ORDER, f"… then the buttons work again: {self.clipboard()!r}")
+        there = [f.name for f in (self.order / "PDF").iterdir()]
+        check((self.order / "PDF" / NAME).read_text(encoding="utf-8") == "the client's" and there == [NAME], f"… nothing is changed: {there}")
+        (self.order / "PDF" / NAME).unlink()
 
     def other_windows(self) -> None:
         from switcher.platform import win_rustyfiles_save
@@ -736,6 +761,7 @@ def main(program: Path, pictures: Path) -> None:
         Check(program, pictures).run()
     finally:
         its_save_windows(False, library)
+        subprocess.run(["net", "share", f"orders{os.getpid()}", "/delete", "/y"], capture_output=True, check=False)
         for image in ("rustyfiles.exe", "notepad.exe"):
             subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True, check=False)
         said = its_log.read_text(encoding="utf-8", errors="replace").splitlines() if its_log.exists() else []

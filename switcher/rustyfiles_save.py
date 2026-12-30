@@ -8,6 +8,8 @@ name.  The rest goes by its own keys, as a person would press them, and a wrong 
 - Enter saves the file, in the name box and in the list of files; Esc closes the window.  So Esc is never pressed, and Enter
   only with Ctrl: the same in the address box, nothing in the list.  Before it the name box is looked at: had it taken what
   was typed, the name goes back there and nothing is pressed;
+- while the window asks «… уже есть. Заменить?», any Enter is a yes.  No text has the keyboard then, and without one nothing
+  is pressed but Ctrl+L, which that question does not hear;
 - Home, arrows and Ctrl+A in the list select files, and their names take the place of the typed one; so does Tab into the
   list (the first file).  Home is pressed only while a text has the keyboard, the others never.
 
@@ -36,6 +38,7 @@ NAME_BOX, SAVE = "1001", "1"                       # its parts, numbered as in W
 FOR_FOLDERS = {"папка", "folder", "klasör"}        # what its name box asks for when a folder is chosen, not a file
 LET_GO = 4.0                                       # seconds: Ctrl and Shift of the panel's own hotkey may be held so long
 OPENS, TYPED = 0.08, 0.08                          # the address box is there; what was typed is in it
+ANSWERS = 0.6                                      # … at most, when it is busy
 ARRIVES = 2.0                                      # it looks at the disk itself for up to 1.5 s
 
 
@@ -88,6 +91,7 @@ class SaveWindow:
     def __init__(self, keys, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
         self.keys, self._sleep, self._clock = keys, sleep, clock
         self._read: tuple[str, str] | None = None  # the title when the folder was read last, and that folder
+        self._clicked = False                      # the user has clicked somewhere since then
 
     def _press(self, *combo: str) -> bool:
         """Never a key into another window: the user may have gone to one."""
@@ -115,13 +119,30 @@ class SaveWindow:
         self.keys.put_back()
         return None
 
-    def _address(self) -> str | None:
-        self.keys.clicked()                        # from here on: has the user clicked meanwhile?
+    def _user_clicked(self) -> bool:
+        self._clicked = self.keys.clicked() or self._clicked
+        return self._clicked
+
+    def _open_address_box(self) -> bool:
+        """Its text is selected then."""
         if not self._press("ctrl", "l"):
-            return None
+            return False
+        end = self._clock() + ANSWERS
         self._sleep(OPENS)
-        text = self.keys.in_front() and self.keys.copy() or ""
-        self._press("shift", "tab")
+        while not self.keys.in_a_text():
+            if self._clock() > end:
+                return False
+            self._sleep(0.04)
+        return self.keys.in_front()
+
+    def _address(self) -> str | None:
+        self.keys.clicked()                        # (the button itself)
+        self._clicked = False
+        if not self._open_address_box():
+            return None
+        text = self.keys.copy() or ""
+        if not self._user_clicked():               # (that closes the box, and from the name box this would go into the list)
+            self._press("shift", "tab")
         found = folder_from_address(rustyfiles.plain(text), {})
         if found and self.keys.is_folder(found[0]):
             return found[0]
@@ -155,10 +176,7 @@ class SaveWindow:
 
     def _type_into_the_address_box(self, text: str) -> bool:
         before = self.keys.file_name()
-        if self.keys.clicked() or not self._press("ctrl", "l"):
-            return False
-        self._sleep(OPENS)
-        if not self.keys.in_front():
+        if self._user_clicked() or not self._open_address_box():
             return False
         self.keys.type(text)
         self._sleep(TYPED)
@@ -167,7 +185,7 @@ class SaveWindow:
             log.info("save bar: RustyFiles: the name box took what was typed: %r, was %r", now, before)
             self.keys.set_file_name(before)
             return False
-        return not self.keys.clicked() and self._press("ctrl", "enter")
+        return not self._user_clicked() and self.keys.in_a_text() and self._press("ctrl", "enter")
 
     def _arrives(self, name: str) -> bool:
         end = self._clock() + ARRIVES
@@ -191,7 +209,7 @@ class SaveWindow:
 
     def new_folder(self) -> bool:
         """Its own «Новая папка», with a box for the name: Ctrl+Shift+N, heard by its list alone."""
-        if not self.keys.let_go(LET_GO) or not self._press("ctrl", "l"):
+        if not self.keys.let_go(LET_GO) or not self._open_address_box():
             return False
         for _ in range(10):
             self._sleep(OPENS)
