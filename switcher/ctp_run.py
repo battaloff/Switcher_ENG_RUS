@@ -47,7 +47,7 @@ def pick(paths: list[str] | None, is_folder: Callable[[str], bool], network_path
         raise Refusal("Выделите одну папку заказа (сейчас выделено несколько).")
     path = paths[0]
     if not path or not is_folder(path):
-        raise Refusal("Выделенное — не папка. Выделите папку заказа.")
+        raise Refusal("Выделенное — не папка, или её здесь уже нет: тогда обновите список (F5). Выделите папку заказа.")
     return network_path(path)
 
 

@@ -151,7 +151,7 @@ resort up to 0.9.9 — it tries again instead, and never presses «Сохран�
 strip on the Tk thread that polls the foreground window; button work runs on its own thread). Its hotkeys are
 swallowed in `WindowsBackend._hook_filter` only while its dialog is in front. Settings: `Config.save_bar`.
 
-**«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer (`ctp_ui.CrmKeys`, on a thread of its own):
+**«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer or RustyFiles (`ctp_ui.CrmKeys`, on a thread of its own):
 `ctp.read_order` (the folder's rules, pure), `ctp_number` (F7's counter and renaming), `ctp_reader` (the CRM's
 MySQL, SELECT only), `ctp_run` (the plan, Shift+F9's text), `ctp_crm` (the CRM's own forms over HTTP: add a row,
 change a row's quantity, product and names on «Изменить услугу»), `ctp_enter.enter` (one press, the journal in the
@@ -173,6 +173,16 @@ careless click on the first button) against the invariants above: it found what 
 teach it whatever new thing an operator can do and run it longer after a change (`python tests/test_ctp_random.py
 careless 1 60`, a few at once with other seeds). The live CRM, the share and the owner's data are never reachable
 from a cloud session, and no real names, addresses or paths go into this public repository.
+RustyFiles (`rustyfiles.py`, pure, and `platform/win_rustyfiles.py`) is a file manager the shop uses beside Explorer
+(github.com/gelenmedya/rustyfiles, Rust). It has no shell objects; a named pipe of its own
+(`\\.\pipe\rustyfiles-state-<user>-<session>`) answers every connection with a JSON of its windows, tabs and what is
+selected, but only while its switch «Разрешить скриптам получать список открытых папок» is on. It is off by default:
+then F9 says so (`SwitchedOff`) and its button opens that switch by RustyFiles' own link. When another program renames
+the selected folder (F7, F8), RustyFiles drops the selection and leaves only the keyboard cursor on that row; F9 never
+goes by the cursor, for another folder may be there by then. `tools/rustyfiles.ahk` has the functions for the shop's
+own AutoHotkey v1 scripts: what is selected, and selecting a folder again after renaming it. F8 deletes in RustyFiles
+when its «Клавиши Total Commander» are on (off by default). `tools/windows_rustyfiles_check.py` tries all of this on
+the real program, in a workflow of its own (`rustyfiles.yml`) that runs only when these files change.
 
 **CorelDRAW docker.** The user's docker «POLITEXT» was made by «Corel Docker Studio» (a .NET tool;
 not on GitHub, not found on their PC) and lives in `C:\Program Files\Corel\CorelDRAW Graphics
