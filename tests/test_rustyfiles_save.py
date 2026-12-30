@@ -1,6 +1,7 @@
 """The panel's buttons in the save window RustyFiles draws (switcher/rustyfiles_save.py): a made-up window that takes keys
 as the real one does (crates/rf-app: picker.rs, workspace.rs; crates/rf-ui: input), the dear ones too."""
 
+import functools
 import ntpath
 
 import pytest
@@ -26,16 +27,21 @@ class Window:
         self.now = 0.0
         self.pressed, self.happens = [], {}                # what the user does right after that press
         self.front, self.held, self.click, self.deaf = True, 0.0, False, 0
-        self.late, self.due = 0.0, None                    # it takes Ctrl+L so many seconds later
+        self.late = 0.0                                    # it takes Ctrl+L so many seconds later
+        self.looks, self.asks = 0.0, 0                     # it looks at the disk so long before it goes to a typed folder
+        self.later = []                                    # what happens by itself, and when
         self.mute = 0                                      # so often it does not tell the name in the name box
         self.busy = 0.0                                    # till then it answers nothing and comes to no key
 
     # -- the clock
     def sleep(self, seconds):
         self.now += seconds
-        if self.due and self.now >= self.due:
-            self.due = None
-            self._open_address_box()
+        while self.later and self.later[0][0] <= self.now:
+            self.later.pop(0)[1]()
+
+    def _after(self, seconds, act):
+        self.later.append((self.now + seconds, act))
+        self.later.sort(key=lambda planned: planned[0])
 
     def clock(self):
         return self.now
@@ -115,7 +121,7 @@ class Window:
         if self.deaf:                                      # it is busy
             self.deaf -= 1
         elif self.late:
-            self.due = self.now + self.late
+            self._after(self.late, self._open_address_box)
         elif self.focus != "question":
             self._open_address_box()
 
@@ -136,10 +142,18 @@ class Window:
     def _ctrl_enter(self):
         if self.focus == "address":
             goes_to = ntpath.normpath(ntpath.join(self.at, self.address))
+            self.asks += 1
             if goes_to in self.folders:
-                self.at, self.focus = goes_to, "list"
+                self.focus = "list"
+                arrives = functools.partial(self._goes, goes_to, (self.asks, self.at))
+                self._after(self.looks, arrives) if self.looks else arrives()
         elif self.focus in ("name", "question"):
             self.saved.append(ntpath.join(self.at, self.name))
+
+    def _goes(self, there, asked):
+        """Not when there was one more Enter meanwhile, or another folder is open by now."""
+        if asked == (self.asks, self.at):
+            self.at, self.focus = there, "list"
 
     def _enter(self):
         if self.focus == "address":
@@ -472,6 +486,50 @@ def test_a_busy_window_is_waited_for():
     window.focus, window.late = "list", 0.4
     assert its(window).folder() == (ORDER, "AKVAREL тест     4 pl")
     assert window.pressed == ["ctrl+l", "ctrl+c", "shift+tab"] and unharmed(window)
+
+
+@pytest.mark.parametrize("looks", [0.5, 1.9, 2.5, 4.5])
+def test_a_folder_it_looks_for_on_a_slow_disk_is_waited_for(looks):
+    """One more Enter calls the look off, and begins another one as long: up to 0.9.20 "PDF" was never opened then."""
+    window = Window()
+    window.looks = looks
+    panel = its(window)
+    assert panel.folder() and panel.go_into(ORDER + r"\PDF") and panel.caret_to_start()
+    assert window.at == ORDER + r"\PDF" and unharmed(window) and window.now < looks + 0.6
+    assert window.pressed.count("ctrl+enter") == 1 and (window.focus, window.caret) == ("name", 0)
+
+
+def test_the_user_goes_elsewhere_while_it_looks():
+    def goes_up():
+        window.at, window.focus = ntpath.dirname(ORDER), "list"
+
+    window = Window(folders=(ORDER, ORDER + r"\PDF", ntpath.dirname(ORDER)))
+    window.looks = 4.5
+    panel = its(window)
+    assert panel.folder()
+    window.happens["ctrl+enter"] = lambda: window._after(1, goes_up)
+    assert not panel.go_into(ORDER + r"\PDF") and window.now < 2
+    window.sleep(10)
+    assert window.at == ntpath.dirname(ORDER) and unharmed(window) and window.pressed.count("ctrl+enter") == 1
+
+
+@pytest.mark.parametrize("what", ["a click has closed the box", "not heard", "heard later"])
+def test_enter_that_did_nothing_is_pressed_again(what):
+    window = Window()
+    panel, enter = its(window), window._ctrl_enter
+
+    def first():
+        window._ctrl_enter = enter
+        if what == "heard later":
+            window._after(1.5, enter)
+        elif what != "not heard":
+            window.focus, window.click = "list", True
+
+    assert panel.folder()
+    window._ctrl_enter = first
+    assert panel.go_into(ORDER + r"\PDF") and window.now < 3.5
+    assert window.at == ORDER + r"\PDF" and unharmed(window)
+    assert window.pressed.count("ctrl+enter") == (1 if what == "heard later" else 2)
 
 
 def test_what_the_name_box_took_is_taken_out_of_it_and_nothing_is_saved():

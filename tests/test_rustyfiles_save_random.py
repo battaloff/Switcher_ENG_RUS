@@ -1,7 +1,8 @@
-"""The panel's buttons in the save window RustyFiles draws, pressed at random moments: the window hangs, the user clicks, types,
-saves, opens another folder, goes to another window and comes back, or does not wait for the button: Ctrl+V, Enter, each
-twice when nothing seems to happen.  Whatever happens, nothing is saved by itself, the question «… уже есть. Заменить?» gets no
-yes, no key goes to another window, and the file has the name the user has given it, in the folder the button opens.
+"""The panel's buttons in the save window RustyFiles draws, pressed at random moments: the window hangs, or looks at a slow disk;
+the user clicks, types, saves, opens another folder, goes to another window and comes back, or does not wait for the button:
+Ctrl+V, Enter, each twice when nothing seems to happen.  Whatever happens, nothing is saved by itself, the question «… уже есть.
+Заменить?» gets no yes, no key goes to another window, and the file has the name the user has given it, in the folder the button
+opens.  And if nobody disturbs it, the button does open it.
 
 It found a name lost up to the first build of 0.9.18: a hanging window took our click on the name box before Shift+Tab.
 
@@ -37,6 +38,7 @@ class Busy(Window):
         self.early = EarlyKeys(self.sleep, lambda: self.now)
         self.first_name, self.pasted_at, self.pastes_meant, self.waits = self.name, None, 0, set()
         self.entered = False
+        self.looks = rng.choice((0, 0, 0, 0.3, 1.2, 2.5, 3.5))
         self.hangs = []
         for _ in range(rng.choice((0, 0, 1, 1, 2, 3))):
             begins = rng.uniform(0, 1.2)
@@ -88,6 +90,9 @@ class Busy(Window):
             _, effect = queue.pop(0)
             if not self.gone:
                 effect()
+
+    def _after(self, seconds, act):
+        self._at(self.now + seconds, lambda: self._comes(self.posted, act))
 
     def _comes(self, queue, effect):
         queue.append((self.now + self.rng.choice((0.0005, 0.001, 0.003, 0.008)), effect))
@@ -260,7 +265,8 @@ def press_buttons(seed):
         else:
             work, opens, failed_at = window.early.begin(DIALOG), window.at, None
             window.waits.clear()
-            if found := panel.folder():
+            found = panel.folder()
+            if found:
                 what = savebar.plan(*found, button == "PANCH")
                 window.clipboard = copied = f"{what.name} {button}"
                 opens = what.go_to or opens
@@ -276,6 +282,8 @@ def press_buttons(seed):
     assert len(window.made) <= folders, f"seed {seed}: {len(window.made)} folders made, {folders} asked for"
     if not window.hangs:                                   # (one that hangs may copy the path after we have given it up)
         assert window.clipboard == (copied or "было"), f"seed {seed}: the clipboard has {window.clipboard}"
+    if button == "PANCH" and found and not window.interferes and window.looks + sum(e - b for b, e in window.hangs) < 4.5:
+        assert window.at == PDF and failed_at is None, f"seed {seed}: \"PDF\" is not opened"
     if window.in_a_hurry and not window.interferes and buttons == 1 and button != "new folder":
         if failed_at is None:                              # the keys have waited for the button, or came after it
             name, entered = copied * window.pastes_meant + window.first_name, window.entered or ENTER in window.waits

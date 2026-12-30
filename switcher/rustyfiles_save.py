@@ -15,9 +15,10 @@ press them, and a wrong one is dear there:
   list (the first file).  Home is pressed only while a text has the keyboard, the others never.
 
 Ctrl+L opens the address box from anywhere, with the whole path of the folder selected: Ctrl+C reads it, what is typed takes
-its place.  Shift+Tab leaves that box for the name box.  A click beside everything leaves it for the list, and does nothing
-when the box is not open.  Our clicks are posted, and a busy window takes what is posted before the keys it has not read yet:
-a click on the name box would overtake Shift+Tab, which would then go on into the list.  So no click follows that key.
+its place.  Enter there begins a look at the disk, and one more Enter begins it anew.  Shift+Tab leaves that box for the name
+box.  A click beside everything leaves it for the list, and does nothing when the box is not open.  Our clicks are posted, and
+a busy window takes what is posted before the keys it has not read yet: a click on the name box would overtake Shift+Tab, which
+would then go on into the list.  So no click follows that key.
 
 Pure: ``keys`` is the window itself (platform/win_rustyfiles_save.py), a made-up one in the tests.
 """
@@ -42,7 +43,8 @@ LET_GO = 4.0                                       # seconds: Ctrl and Shift of 
 OPENS, TYPED = 0.08, 0.08                          # the address box is there; what was typed is in it
 ANSWERS = 0.6                                      # … at most
 BUSY = 2.5                                         # … and so much longer while it answers nothing: it reads a slow folder
-ARRIVES = 2.0                                      # it looks at the disk itself for up to 1.5 s
+ARRIVES = 2.0                                      # "PDF" is open; it looks at the disk itself for up to 1.5 s
+LOOKS = 5.0                                        # … and longer while the files of a slow folder keep it busy
 
 
 @dataclass(frozen=True)
@@ -208,11 +210,16 @@ class SaveWindow:
         return self.keys.in_a_text() and not self._user_clicked() and self._press("ctrl", "enter")
 
     def _arrives(self, name: str) -> bool:
-        end = self._clock() + ARRIVES
-        while self._clock() < end:
+        """Its title says so.  Once Enter has closed the address box it looks for the folder on the disk: wait then, for one
+        more Enter would only call that off and begin another look."""
+        began, before = self._clock(), self.keys.title()
+        while (waited := self._clock() - began) < LOOKS:
             self._sleep(0.04)
-            if rustyfiles.shown(self.keys.title()).lower() == name.lower():
+            title = self.keys.title()
+            if rustyfiles.shown(title).lower() == name.lower():
                 return True
+            if title != before or waited > ARRIVES and (self.keys.in_a_text() or self._user_clicked()):
+                break                              # (the user has gone elsewhere; or the box may not have got that Enter)
         return False
 
     def caret_to_start(self) -> bool:

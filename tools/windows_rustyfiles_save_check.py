@@ -812,6 +812,8 @@ class Check:
 
     def a_browser(self) -> None:
         """A page saved from Edge: a program that knows nothing of this check, with a file type of its own."""
+        import pyperclip
+
         from switcher.platform import win_events, win_explorer, win_rustyfiles
 
         page = self.home / "page.html"
@@ -832,10 +834,13 @@ class Check:
         dialog = found[0]
         check(self.panel_is_on(dialog), "… with the panel")
         say(f"     {self.describe(dialog)}; it tells {self.seen(dialog)}")
-        self.user.key("L", CONTROL)
-        self.app.backend.type_text(str(self.other) + "\\")
+        pyperclip.copy(str(self.other) + "\\")                  # (typed, every letter of it is looked up on the disk: once
+        self.user.key("L", CONTROL)                             # RustyFiles went nowhere for ten seconds because of that)
+        time.sleep(0.2)
+        self.user.key("V", CONTROL)
+        time.sleep(0.2)
         self.user.key(ENTER)
-        until(lambda: self.title(dialog) == OTHER, 5)
+        check(until(lambda: self.title(dialog) == OTHER, 20), f"… it goes to the folder of the order: {self.title(dialog)!r}")
         took = self.press(1)
         there = self.clipboard()
         check(there == f"{OTHER} PANCH" and self.title(dialog) == "PDF", f"… «PANCH» there: {there!r}, {self.title(dialog)!r} in {took:.2f} s")
