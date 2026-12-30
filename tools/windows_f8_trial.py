@@ -2,8 +2,8 @@
 
     python tools/windows_f8_trial.py RUSTYFILES.EXE AUTOHOTKEY.EXE
 
-The window comes to the front in three ways (Alt + SetForegroundWindow, RustyFiles by itself, a click in its list), then
-F8 is pressed once.  After a miss: did our own hook see the key, and what does AutoHotkey's key history say?
+What tools/windows_rustyfiles_check.py does before its first F8, over and over, each time with the script started anew.
+After a miss: did our own hook see the key, and what does AutoHotkey's key history say?
 """
 
 from __future__ import annotations
@@ -18,37 +18,28 @@ from ctypes import wintypes
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 os.environ["SWITCHER_HOME"] = tempfile.mkdtemp(prefix="switcher-f8-")
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
+
+from windows_rustyfiles_check import F8_SCRIPT
 
 from switcher.layouts import Keyboard
 from switcher.platform import create_backend, win_explorer, win_rustyfiles
 
-SCRIPT = """#NoEnv
-#NoTrayIcon
-#SingleInstance Force
-#KeyHistory 60
-SetTimer, Dump, 100
-FileAppend, ready`n, {log}, UTF-8-RAW
-return
-Dump:
-if !FileExist("{ask}")
-    return
-FileDelete, {ask}
+DUMP = """
+#IfWinActive
+^!F12::
 KeyHistory
 DetectHiddenWindows, On
 ControlGetText, keys, Edit1, ahk_id %A_ScriptHwnd%
 WinHide, ahk_id %A_ScriptHwnd%
 FileAppend, %keys%, {keys}, UTF-8-RAW
 return
-#IfWinActive ahk_exe rustyfiles.exe
-F8::
-FileAppend, heard`n, {log}, UTF-8-RAW
-return
-#IfWinActive
 """
+ROUNDS = 12
 user32 = ctypes.WinDLL("user32")
+dwmapi = ctypes.WinDLL("dwmapi")
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.keybd_event.argtypes = (ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t)
 lines: list[str] = []
@@ -59,10 +50,14 @@ def say(text: str) -> None:
     lines.append(text)
 
 
-def key(code: int) -> None:
+def key(code: int, *held: int) -> None:
+    for modifier in held:
+        user32.keybd_event(modifier, 0, 0, 0)
     user32.keybd_event(code, 0, 0, 0)
     time.sleep(0.05)
     user32.keybd_event(code, 0, 2, 0)
+    for modifier in held:
+        user32.keybd_event(modifier, 0, 2, 0)
 
 
 def until(true, seconds: float) -> bool:
@@ -72,13 +67,28 @@ def until(true, seconds: float) -> bool:
     return bool(true())
 
 
+def front() -> int:
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def about(hwnd: int) -> str:
+    cloaked = wintypes.DWORD()
+    dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(cloaked), 4)
+    return (f"{hwnd:#x} {win_explorer.class_name(hwnd)} RustyFiles {win_rustyfiles.is_rustyfiles(hwnd)} "
+            f"visible {user32.IsWindowVisible(wintypes.HWND(hwnd))} cloaked {cloaked.value}")
+
+
 def main(rustyfiles: str, autohotkey: str) -> None:
     home = Path(tempfile.mkdtemp(prefix="orders-")).resolve()
     order = home / "day" / "AKVAREL     4 pl"
     order.mkdir(parents=True)
-    log, ask, keys, source = home / "log.txt", home / "ask.txt", home / "keys.txt", home / "f8.ahk"
-    source.write_text(SCRIPT.replace("{log}", str(log)).replace("{ask}", str(ask)).replace("{keys}", str(keys)),
-                      encoding="utf-8-sig")
+    log, keys, source = home / "log.txt", home / "keys.txt", home / "f8.ahk"
+    source.write_text(F8_SCRIPT.replace("{log}", str(log)) + DUMP.replace("{keys}", str(keys))
+                      + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+    settings = Path(rustyfiles).parent.parent / "data" / "settings.toml"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text('language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nquick_setup_closed = true\n'
+                        'background_offered = true\nstate_api = true\n', encoding="utf-8")
 
     def told() -> list[str]:
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -86,59 +96,41 @@ def main(rustyfiles: str, autohotkey: str) -> None:
     seen: list[str] = []
     backend = create_backend(Keyboard("pc"))
     backend.start(lambda event: seen.append(f"{event.kind} {event.key}"))
-    settings = Path(rustyfiles).parent.parent / "data" / "settings.toml"
-    settings.parent.mkdir(exist_ok=True)
-    settings.write_text('language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nquick_setup_closed = true\n'
-                        'background_offered = true\nstate_api = true\n', encoding="utf-8")
     subprocess.Popen([rustyfiles, "--select", str(order)])
     time.sleep(8)
-    script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
-    say(f"the script is ready: {until(lambda: bool(told()), 40)}")
-
-    def front() -> int:
-        return int(user32.GetForegroundWindow() or 0)
-
-    def with_alt(hwnd: int) -> None:
+    hwnd, heard = front(), 0
+    say(f"in front: {about(hwnd)}")
+    for number in range(ROUNDS):
+        log.unlink(missing_ok=True)
+        keys.unlink(missing_ok=True)
+        began = time.monotonic()
+        script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
+        until(lambda: bool(told()), 40)
+        ready = time.monotonic() - began
+        now = next(iter(sorted((home / "day").iterdir())))
+        subprocess.Popen([rustyfiles, "--select", str(now)])
+        time.sleep(3)
         user32.keybd_event(0x12, 0, 0, 0)
         user32.SetForegroundWindow(hwnd)
         user32.keybd_event(0x12, 0, 2, 0)
-
-    def by_itself(_hwnd: int) -> None:
-        subprocess.Popen([rustyfiles, "--select", str(order)])
-        time.sleep(3)
-
-    def by_a_click(hwnd: int) -> None:
-        place = wintypes.RECT()
-        user32.GetWindowRect(hwnd, ctypes.byref(place))
-        user32.SetCursorPos(place.left + 420, place.top + 480)
-        time.sleep(0.2)
-        user32.mouse_event(2, 0, 0, 0, 0)
-        time.sleep(0.05)
-        user32.mouse_event(4, 0, 0, 0, 0)
-
-    hwnd = front()
-    say(f"in front: {win_explorer.class_name(hwnd)}, RustyFiles: {win_rustyfiles.is_rustyfiles(hwnd)}")
-    for how in (with_alt, by_itself, by_a_click):
-        heard = 0
-        for number in range(6):
-            how(hwnd)
-            time.sleep(0.5)
-            seen.clear()
-            before, ahead = len(told()), front()
-            key(0x77)
-            if until(lambda before=before: len(told()) > before, 2):
-                heard += 1
-                continue
-            say(f"  {how.__name__} {number + 1}: missed; in front {ahead == hwnd} then, {front() == hwnd} now; "
-                f"our hook saw {seen}")
-            keys.unlink(missing_ok=True)
-            ask.write_text("x", encoding="utf-8")
+        time.sleep(0.4)
+        seen.clear()
+        ahead = about(front())
+        key(0x77)
+        if until(lambda: len(told()) > 1, 4):
+            heard += 1
+        else:
+            say(f"  {number + 1}: missed, ready in {ready:.1f} s; in front then {ahead}, now {about(front())}; "
+                f"our hook saw {seen}; the folder is {now.name!r}, still there: {now.is_dir()}")
+            key(0x7B, 0x11, 0x12)
             until(keys.exists, 5)
             time.sleep(0.3)
             text = keys.read_text(encoding="utf-8", errors="replace") if keys.exists() else "no history"
-            say("  " + " / ".join(" ".join(line.split()) for line in text.splitlines()[-9:]))
-        say(f"{how.__name__}: heard {heard} of 6")
-    script.kill()
+            say("  " + " / ".join(" ".join(line.split()) for line in text.splitlines()[-14:]))
+            say(f"  later the log says {told()}")
+        script.kill()
+        script.wait()
+    say(f"heard {heard} of {ROUNDS}")
 
 
 try:

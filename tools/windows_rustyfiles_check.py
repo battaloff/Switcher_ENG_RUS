@@ -258,7 +258,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
 
 
 if __name__ == "__main__":
-    # temporary: two trials instead of the check
+    # temporary: two trials instead of the check (the second time)
     for trial in (("windows_f8_trial.py", sys.argv[1], sys.argv[3]), ("windows_list_typing.py", sys.argv[1])):
         subprocess.run([sys.executable, str(ROOT / "tools" / trial[0]), *trial[1:]], check=False)
     sys.exit()

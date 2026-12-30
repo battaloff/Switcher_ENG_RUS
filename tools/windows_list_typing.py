@@ -79,6 +79,11 @@ def main(rustyfiles: str) -> None:
                 say(f"     {(win_rustyfiles.ask() or '')[:1500]}")
 
     try_it(False)
+    add_russian = "$l = Get-WinUserLanguageList; $l.Add('ru-RU'); Set-WinUserLanguageList $l -Force"
+    subprocess.run(["powershell", "-NoProfile", "-Command", add_russian], check=False, timeout=60)
+    user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
+    for layout in ("00000419", "00000409"):
+        user32.LoadKeyboardLayoutW(layout, 0)
     app = App(config)
     backspace, typed = app.backend.backspace, app.backend.type_text
     app.backend.backspace = lambda count: (sent.append(f"Backspace x{count}"), backspace(count))[1]
