@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -113,6 +114,16 @@ def start_switcher() -> list[str]:
     backspace, type_text = app.backend.backspace, app.backend.type_text
     app.backend.backspace = lambda count: (sent.append(f"Backspace x{count}"), backspace(count))[1]
     app.backend.type_text = lambda text: (sent.append(repr(text)), type_text(text))[1]
+    press_keys = app.backend.press_keys
+    app.backend.press_keys = lambda codes: (sent.append(f"keys {''.join(codes)}"), press_keys(codes))[1]
+
+    class Told(logging.Handler):
+        def emit(self, record):
+            if record.name in ("switcher.controller", "switcher.platform.win_lists"):
+                sent.append(f"[{record.getMessage()}]")
+
+    logging.getLogger().addHandler(Told())
+    logging.getLogger("switcher").setLevel(logging.INFO)
     threading.Thread(target=app.run, kwargs={"tray": False}, daemon=True).start()
     time.sleep(3)
     say(f"     layouts: {sorted(app.backend._hkls)}")
@@ -205,8 +216,10 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
         time.sleep(0.3)
     user.set_layout(EN_LAYOUT)
     sent.clear()
+    before = _keyboard_in(user.front())
     user.types("ghbdtn")
     time.sleep(2.5)
+    say(f"     the dialog {user.title()!r}: the keyboard is in {before!r}, then in {_keyboard_in(user.front())!r}")
     user.key(RETURN)                                             # opens the file the list is on
     until(answer.exists, 10)
     chosen = Path(answer.read_text(encoding="utf-8")).name if answer.exists() else "nothing was opened"
@@ -241,7 +254,8 @@ def rustyfiles(user: User, sent: list[str], home: Path, program: Path) -> None:
 def main(program: str = "") -> None:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     user = User()
-    add_russian = "$l = Get-WinUserLanguageList; if ($l.LanguageTag -notcontains 'ru') { $l.Add('ru-RU'); Set-WinUserLanguageList $l -Force }"
+    add_russian = ("$l = Get-WinUserLanguageList; if (@($l | Where-Object { $_.LanguageTag -like 'ru*' }).Count -eq 0) "
+                   "{ $l.Add('ru-RU'); Set-WinUserLanguageList $l -Force }")
     subprocess.run(["powershell", "-NoProfile", "-Command", add_russian], check=False, timeout=90)
     for layout in (RU_LAYOUT, EN_LAYOUT):
         user.user32.LoadKeyboardLayoutW(layout, 0)

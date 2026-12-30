@@ -43,6 +43,11 @@ jobs:
         timeout-minutes: 4
         run: python tools/windows_mouse_check.py 44
 
+      # A folder's name typed in the wrong layout into the lists of Explorer and of an Open dialog: found, never «Назад».
+      - name: Names typed into lists
+        timeout-minutes: 5
+        run: python tools/windows_list_check.py
+
       - name: Unit tests
         run: python -m pytest -q
 

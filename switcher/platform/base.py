@@ -185,7 +185,7 @@ class BaseBackend:
         """Whether a list of files or a tree has the keyboard, not a text (listsearch.py)."""
         return False
 
-    def find_in_list(self, typed: str, meant: str, still: Callable[[], bool]) -> str:
+    def find_in_list(self, typed: str, meant: str, may_move: Callable[[], bool]) -> str:
         """Look for a name typed into that list; see platform/win_lists.py."""
         return ""
 

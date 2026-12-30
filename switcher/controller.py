@@ -62,7 +62,7 @@ class Backend(Protocol):
     def restore_clipboard(self) -> None: ...
     def paste_text(self, text: str) -> None: ...
     def notify(self, message: str) -> None: ...
-    # optional: in_a_list() -> bool, find_in_list(typed, meant, still) -> str, in_save_dialog() -> bool
+    # optional: in_a_list() -> bool, find_in_list(typed, meant, may_move) -> str, press_keys(codes), in_save_dialog() -> bool
 
 
 @dataclass
@@ -123,6 +123,7 @@ class Controller:
         self.early_rejected: tuple[str, str] | None = None  # (keys, lang) of an early switch erased by the user
         self._expansion: tuple[str, str] | None = None  # (typed, written) of the last snippet, for undo
         self._listed: listsearch.Name | None = None  # a name being typed into a list of files
+        self._command_at = float("-inf")  # the last key that is neither a letter nor a space: Delete, F2, Enter, arrows…
         self._looking = False  # the backend is looking for it there
         self._later: Callable[[float, Callable[[], None]], None] = self._thread_later
         self._typed_at = float("-inf")  # the last character, delimiter or backspace
@@ -164,6 +165,7 @@ class Controller:
             self.reset("hook-restored")
             return
         if ev.key == "mouse":
+            self._command_at = max(self._command_at, now - listsearch.SETTLED / 2)  # a click on «Удалить», say
             self.reset("mouse")
             return
         if ev.key == "hook-reinstalled":
@@ -200,8 +202,11 @@ class Controller:
         if ev.key == "space" and self.mods & {"ctrl", "cmd"}:
             return  # the usual layout-switch shortcut on macOS: the cursor does not move
         if self.mods & {"ctrl", "cmd"} or ("alt" in self.mods and not ev.char):
+            self._command_at = now
             self.reset("shortcut")
             return
+        if ev.key not in ("char", "space"):
+            self._command_at = now
         if ev.key == "char":
             self._on_char(ev, now)
         elif ev.key in DELIMITERS:
@@ -362,12 +367,17 @@ class Controller:
         self._looking = True
         name, count = self._listed, len(self._listed.keys)
         typed, meant = (name.text(self.keyboard, lang) for lang in (name.lang, other(name.lang)))
-        self._run_async(lambda: find(typed, meant, lambda: self._listed is name),
+        # Moving the list from outside overtakes the keys a busy program has not got to yet: Delete would take the
+        # folder that was only looked for.  So not soon after such a key: then the name is typed again, in its turn.
+        settled = self._now - self._command_at > listsearch.SETTLED
+        self._run_async(lambda: find(typed, meant, lambda: settled and self._listed is name),
                         lambda found: self.post(lambda: self._looked_in_list(name, count, found)))
 
     def _looked_in_list(self, name: listsearch.Name, count: int, found: object) -> None:
         """``found``: "selected" — the list is on it; "retype" — it is there, but has to be typed again; "unread" —
-        the names can't be read, so the letters themselves must tell; anything else — nothing to do."""
+        the names can't be read, so the letters themselves must tell; anything else — nothing to do.
+
+        One letter is not a reason to change the layout (it only goes from name to name), so it is not typed again."""
         self._looking = False
         if self._listed is not name:
             if self._listed is not None:
@@ -377,20 +387,20 @@ class Controller:
             letters = [key for key in name.keys if key is not None]
             name.other = name.other or decide_prefix(self.engine, letters, name.lang, Context(app=self.app)).switch
             found = "retype" if name.other else ""
-        target = other(name.lang)
-        if found in ("selected", "retype") and len(set(name.keys)) > 1 and self.layout != target:
+        target, letters = other(name.lang), len(set(name.keys))
+        if found in ("selected", "retype") and letters > 1 and self.layout != target:
             log.info("%r in a list of %s: meant %r (%s)", name.text(self.keyboard, name.lang), self.app or "?",
                      name.text(self.keyboard, target), found)
-            self._switch_layout(target)  # (not for one letter: it only goes from name to name)
+            self._switch_layout(target)
         if len(name.keys) > count:
             self._look_in_list()
-        elif found == "retype":
+        elif found == "retype" and letters > 1:
             self._later(listsearch.FORGOTTEN, lambda: self.post(lambda: self._retype_in_list(name, count)))
 
     def _retype_in_list(self, name: listsearch.Name, count: int) -> None:
         if self._listed is name and len(name.keys) == count and self._in_a_list():
             self._listed = None
-            self.backend.type_text(name.text(self.keyboard, other(name.lang)))
+            self.backend.press_keys([" " if key is None else key.code for key in name.keys])
 
     # -- completing the user's snippets ("015" → "015-510-400_4_") ---------------
 

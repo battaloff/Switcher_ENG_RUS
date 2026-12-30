@@ -596,22 +596,24 @@ class FakeScreen:
         self.text = self.text[: max(0, len(self.text) - count)]
 
     def type_text(self, text):
-        if self.files is not None:
-            for char in text:
-                self._seek(char)
-            return
+        assert self.files is None, "a list hears only keys"
         self.text += text
+
+    def press_keys(self, codes):
+        assert self.files is not None
+        for code in codes:
+            self._seek(" " if code == " " else self.kb.layouts[self.layout].char(Stroke(code)))
 
     def in_a_list(self):
         return self.files is not None
 
-    def find_in_list(self, typed, meant, still):
+    def find_in_list(self, typed, meant, may_move):
         if not self.reads_names:
             return "unread"
         number = listsearch.meant(self.files, typed, meant, self.on)
-        if number is None or not still():
+        if number is None:
             return ""
-        if not self.puts_on:
+        if not self.puts_on or not may_move():
             return "retype"
         self.on = number
         return "selected"

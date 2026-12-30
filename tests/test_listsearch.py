@@ -142,6 +142,13 @@ def test_rustyfiles_gets_the_name_once_it_has_forgotten_the_first_letters(explor
     assert on(explorer) == "Привет дом     2 pl" and explorer.went_back == 0
 
 
+def test_one_letter_is_not_typed_again(explorer):
+    explorer.puts_on = False
+    explorer.keys("g")                                       # the key again would give the same letter
+    explorer.wait(3)
+    assert (explorer.on, explorer.layout) == (-1, EN)
+
+
 def test_it_is_not_typed_again_after_another_key_or_a_click(explorer):
     for then in (explorer.click, explorer.enter, lambda: explorer._event("press", "down"), lambda: explorer.backspace_key()):
         explorer.puts_on, explorer.on, explorer.layout, explorer.went_back = False, 0, EN, 0
@@ -169,6 +176,36 @@ def test_a_list_whose_names_are_not_known(explorer):
     explorer.wait(1.2)
     explorer.write("готов", RU)                              # typed as meant
     assert on(explorer) == "ГОТОВ" and explorer.layout == RU
+
+
+# -- keys the program has not got to yet ----------------------------------------------------------
+
+
+def test_keys_pressed_just_before_are_not_overtaken(explorer):
+    # Explorer hangs for a moment; Delete is waiting, and the list moved from outside would lose another folder
+    for command in ("delete", "f2", "enter", "down", "f5"):
+        explorer.on, explorer.layout = 0, EN
+        explorer._event("press", command)
+        explorer.keys("ghb")
+        assert explorer.on == 0, command
+        explorer.wait(1.2)                                   # typed again: in its turn, after those keys
+        assert on(explorer) == "Привет дом     2 pl", command
+        explorer.wait(1)
+    explorer.on, explorer.layout = 0, EN
+    explorer.wait(1)
+    explorer.keys("ghb")
+    assert on(explorer) == "Привет дом     2 pl"             # long ago: at once
+
+
+def test_a_click_is_over_sooner(explorer):
+    explorer.click()
+    explorer.keys("ghb")
+    assert explorer.on == -1
+    explorer.click()
+    explorer.wait(1)
+    explorer.layout = EN
+    explorer.keys("ghb")
+    assert on(explorer) == "Привет дом     2 pl"
 
 
 # -- the answer comes later than the next key ----------------------------------------------------

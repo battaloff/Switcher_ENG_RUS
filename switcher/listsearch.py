@@ -17,6 +17,8 @@ from .layouts import Keyboard, Stroke
 
 PAUSE = 0.9          # seconds; after a longer pause a letter begins another name (Explorer: 0.8-1.0, RustyFiles: 0.9)
 FORGOTTEN = 1.1      # … and surely so
+SETTLED = 2.0        # a key pressed longer ago than this has been dealt with
+PROMPT = 0.3         # a program that answers later than this is busy: it may have keys waiting
 
 
 @dataclass

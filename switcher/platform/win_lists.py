@@ -33,17 +33,20 @@ imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
 LISTS = {"SysListView32", "SysTreeView32"}
 WM_IME_CONTROL, IMC_GETCONVERSIONMODE, IMC_GETSENTENCEMODE = 0x0283, 0x0001, 0x0003
 SMTO_ABORTIFHUNG = 0x0002
+MENU_MODES = 0x04 | 0x08 | 0x10          # GUI_INMENUMODE, GUI_SYSTEMMENUMODE, GUI_POPUPMENUMODE
 
 _texts_answer: bool | None = None        # does a text say so in ``_takes_text`` on this computer?  None: not seen yet
 
 
 def _keyboard_in(hwnd: int) -> str:
     """Where typed letters go in the window ``hwnd``: "files" (of Explorer, of a file dialog), "rustyfiles" (its list),
-    "list" (any other, a tree), "nothing" (a toolbar, a pane without a text) or "text"."""
+    "list" (any other, a tree), "nothing" (a menu, a toolbar, a pane without a text) or "text"."""
     global _texts_answer
     info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
     if not user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)):
         return "text"
+    if info.flags & MENU_MODES:
+        return "nothing"
     focused = int(info.hwndFocus or 0)
     name = class_name(focused) if focused else ""
     if name in LISTS:
@@ -81,18 +84,19 @@ def has_keyboard() -> bool:
     return bool(hwnd) and _keyboard_in(hwnd) != "text"
 
 
-def find(typed: str, other: str, still: Callable[[], bool]) -> str:
+def find(typed: str, other: str, may_move: Callable[[], bool]) -> str:
     """The name typed into the list that has the keyboard (``other``: by the same keys in the second layout).
 
     "selected" — it was meant in the other layout, and the list is on it now; "retype" — so it was, but the list can't
-    be put on it from outside; "unread" — its names can't be read; "" — nothing to do.  A thread of its own calls it.
+    be put on it from outside, or ``may_move()`` forbids it; "unread" — its names can't be read; "" — nothing to do.
+    A thread of its own calls it.
     """
     hwnd = int(user32.GetForegroundWindow() or 0)
     where = _keyboard_in(hwnd) if hwnd else "text"
     if where in ("text", "nothing"):
         return ""
     if where == "files" and win_explorer.is_explorer(hwnd):
-        done = win_explorer.put_on(hwnd, typed, other, still)
+        done = win_explorer.put_on(hwnd, typed, other, lambda: may_move() and _keyboard_in(hwnd) == "files")
         return "unread" if done is None else str(done)
     names = _names_in_rustyfiles(hwnd) if where == "rustyfiles" else None
     if names is None:

@@ -38,7 +38,8 @@ of the tuning, README «Точность» and the CHANGELOG:
 
 Windows-only end-to-end checks run on CI: `tools/windows_smoke.py` (real typing into Notepad,
 Save As, snippets, AutoHotkey, recovery after lock/sleep), `tools/windows_mouse_check.py` (a real mouse on the
-«Сохранить как» panel and a window like F9's; `--library` shows the fault it is for), `tools/windows_update_smoke.py`,
+«Сохранить как» panel and a window like F9's; `--library` shows the fault it is for), `tools/windows_list_check.py`
+(names typed into the lists of Explorer and an Open dialog), `tools/windows_update_smoke.py`,
 `packaging/windows/check_install.ps1`; build with `python packaging/windows/build.py`.
 
 ## Releasing (automatic)
@@ -140,6 +141,18 @@ double click, stops/reloads them with their tray-menu WM_COMMANDs, syntax-checks
 `ahk_conflicts.py` parses hotkeys/hotstrings and reports clashes with Switcher's keys and
 snippets; `ahk_hotkeys.py` relabels and adds hotkeys for the «Клавиши AHK» page.
 
+**Names typed into lists.** Letters typed into a list (Explorer, RustyFiles, file dialogs, trees) look for a name, and
+Backspace there is «Назад»: up to 0.9.11 Switcher retyped them like a text, and Explorer went back a folder for every
+letter. `in_a_list` (`platform/win_lists.py`) is asked at the start of every word: it goes by the class of the control
+with the keyboard; RustyFiles draws its window whole, but gives it an input context only while a text box has the
+keyboard, and the thread's input method window (`WM_IME_CONTROL`) answers zeros without one (the same on Windows 10 and
+11). In a list the controller keeps a `listsearch.Name` instead of a `Token`: nothing is erased, nothing is learned. The
+names in the list tell the layout (`listsearch.meant`): none begins with what was typed, one does in the other layout.
+Explorer is put on it at once (`IFolderView.SelectItem`; 2000 names are read in 30 ms); elsewhere the name is typed again
+after the 0.9 s in which programs forget the first letters. SelectItem overtakes the keys a busy Explorer has not read
+yet (a waiting Delete would take the wrong folder), so not within 2 s after such a key, nor when Explorer answers slowly:
+then the name is typed again there too, in its turn. `tools/windows_list_check.py` types into the real ones.
+
 **«Сохранить как» panel.** `savebar.py` (pure: the dialog's folder from its address bar text, what a button copies,
 the "PDF" plan, placement), `platform/win_savebar.py` (the dialog's parts: the "Адрес: …" toolbar, the row of «Новая
 папка» between the address band and the panes, the file name box; opening a folder through the address bar — a click
@@ -182,7 +195,8 @@ the selected folder (F7, F8), RustyFiles drops the selection and leaves only the
 goes by the cursor, for another folder may be there by then. `tools/rustyfiles.ahk` has the functions for the shop's
 own AutoHotkey v1 scripts: what is selected, and selecting a folder again after renaming it. F8 deletes in RustyFiles
 when its «Клавиши Total Commander» are on (off by default). `tools/windows_rustyfiles_check.py` tries all of this on
-the real program, in a workflow of its own (`rustyfiles.yml`) that runs only when these files change.
+the real program, in a workflow of its own (`rustyfiles.yml`, with `windows_list_check.py` on it too) that runs only
+when these files change.
 
 **CorelDRAW docker.** The user's docker «POLITEXT» was made by «Corel Docker Studio» (a .NET tool;
 not on GitHub, not found on their PC) and lives in `C:\Program Files\Corel\CorelDRAW Graphics

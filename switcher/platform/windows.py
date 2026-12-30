@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from ctypes import wintypes
 
 from ..layouts import EN, RU, Stroke
@@ -94,6 +94,7 @@ _VK.update({
     0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xC0: "`",
     0xDB: "[", 0xDC: "\\", 0xDD: "]", 0xDE: "'",
 })
+_VK_OF = {code: vk for vk, code in _VK.items()} | {" ": 0x20}
 
 
 def _lang_of(hkl: int | None) -> str | None:
@@ -437,10 +438,10 @@ class WindowsBackend(BaseBackend):
 
         return has_keyboard()
 
-    def find_in_list(self, typed: str, meant: str, still: Callable[[], bool]) -> str:
+    def find_in_list(self, typed: str, meant: str, may_move: Callable[[], bool]) -> str:
         from .win_lists import find
 
-        return find(typed, meant, still)
+        return find(typed, meant, may_move)
 
     SAVE_DIALOG_RECHECKS = 3  # a dialog still setting itself up may miss the first requests
 
@@ -525,6 +526,19 @@ class WindowsBackend(BaseBackend):
         events = [INPUT(type=INPUT.KEYBOARD, value=INPUT_union(ki=KEYBDINPUT(
             wVk=vk, wScan=scan, dwFlags=flags, dwExtraInfo=OWN_INPUT))) for vk, scan, flags in keys]
         SendInput(len(events), ctypes.byref((INPUT * len(events))(*events)), ctypes.sizeof(INPUT))
+
+    def press_keys(self, codes: Sequence[str]) -> None:
+        """Press keys by their places, without Shift, as the user would.  RustyFiles' list hears only keys: characters
+        reach a window of its library just where it takes text."""
+        from pynput._util.win32 import KEYBDINPUT
+
+        for code in codes:
+            vk = _VK_OF.get(code)
+            if vk is not None:
+                scan = user32.MapVirtualKeyW(vk, 0)
+                self._send([(vk, scan, 0), (vk, scan, KEYBDINPUT.KEYUP)])
+                if self.delay:
+                    time.sleep(self.delay)
 
     def _shortcut(self, combo: tuple[str, str]) -> None:
         """Ctrl+C / Ctrl+V by key codes, in one batch tagged as ours.  pynput finds the key for a letter

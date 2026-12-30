@@ -75,8 +75,10 @@ function Invoke-Limited([string]$Title, [string]$Command, [int]$Seconds) {
 }
 
 $languages = Get-WinUserLanguageList
-$languages.Add("ru-RU")
-Set-WinUserLanguageList $languages -Force
+if (@($languages | Where-Object { $_.LanguageTag -like "ru*" }).Count -eq 0) {   # (windows_list_check.py adds it too)
+    $languages.Add("ru-RU")
+    Set-WinUserLanguageList $languages -Force
+}
 $null = Send-Report "started" "The Russian layout is added; installing AutoHotkey next."
 
 # AutoHotkey, for the scripts manager and for keys typed by a script

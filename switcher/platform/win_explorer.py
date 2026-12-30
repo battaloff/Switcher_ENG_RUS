@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from ctypes import wintypes
@@ -163,8 +164,8 @@ def _items(folder_view: int, which: int, name_kind: int) -> list[str]:
         _release(items)
 
 
-def _put_on(folder_view: int, typed: str, other: str, still: Callable[[], bool]) -> str:
-    """The list on the name that ``other`` begins, when none begins with ``typed``: "selected", or "" — nothing done."""
+def _put_on(folder_view: int, typed: str, other: str, may_move: Callable[[], bool], asked: float) -> str:
+    """The list on the name that ``other`` begins, when none begins with ``typed``; see ``put_on``."""
     names = _items(folder_view, SVGIO_ALLVIEW | SVGIO_FLAG_VIEWORDER, SIGDN_NORMALDISPLAY)
     selected_count, current = ctypes.c_int(), ctypes.c_int(-1)
     _call(folder_view, 7, SVGIO_SELECTION, ctypes.byref(selected_count),
@@ -172,10 +173,12 @@ def _put_on(folder_view: int, typed: str, other: str, still: Callable[[], bool])
     if selected_count.value:                                   # (a folder just opened has the keyboard's item, unselected)
         _call(folder_view, 10, ctypes.byref(current), argtypes=(ctypes.POINTER(ctypes.c_int),))
     number = listsearch.meant(names, typed, other, current.value)
-    if number is None or not still():
+    if number is None:
         return ""
+    if time.monotonic() - asked > listsearch.PROMPT or not may_move():
+        return "retype"
     hr = _call(folder_view, 15, number, SVSI_SELECT_ONLY, argtypes=(ctypes.c_int, wintypes.UINT))
-    return "selected" if hr >= 0 else ""
+    return "selected" if hr >= 0 else "retype"
 
 
 def _window_hwnd(browser: int) -> int:
@@ -189,7 +192,15 @@ def _on_tab(hwnd: int, work: Callable[[int], object]) -> object:
     """``work(IShellBrowser)`` of the tab in front of the Explorer window ``hwnd``; None if it is not found.
 
     Call it from a thread of its own: it starts COM there."""
-    ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)       # S_FALSE if this thread already has it
+    started = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED) >= 0       # (S_FALSE if this thread already has it)
+    try:
+        return _find_tab(hwnd, work)
+    finally:
+        if started:
+            ole32.CoUninitialize()
+
+
+def _find_tab(hwnd: int, work: Callable[[int], object]) -> object:
     tab = user32.FindWindowExW(hwnd, None, "ShellTabWindowClass", None) or 0
     windows = ctypes.c_void_p()
     if ole32.CoCreateInstance(CLSID_ShellWindows, None, CLSCTX_ALL, IID_IShellWindows, ctypes.byref(windows)) < 0:
@@ -226,10 +237,14 @@ def selected(hwnd: int) -> list[str] | None:
         browser, lambda view: _items(view, SVGIO_SELECTION, SIGDN_FILESYSPATH), []))
 
 
-def put_on(hwnd: int, typed: str, other: str, still: Callable[[], bool]) -> str | None:
-    """A name typed into the list of the Explorer window ``hwnd`` (listsearch.py): the list on it, if it was typed in
-    the other layout and ``still()`` is what the user waits for.  "selected"; "" — nothing to do; None — not found."""
-    return _on_tab(hwnd, lambda browser: _on_view(browser, lambda view: _put_on(view, typed, other, still), None))
+def put_on(hwnd: int, typed: str, other: str, may_move: Callable[[], bool]) -> str | None:
+    """A name typed in the other layout into the list of the Explorer window ``hwnd`` (listsearch.py): the list on it.
+
+    "selected" — done; "retype" — it is there, but Explorer is busy or ``may_move()`` is against it; "" — nothing to
+    do; None — the list is not found."""
+    asked = time.monotonic()
+    return _on_tab(hwnd, lambda browser: _on_view(
+        browser, lambda view: _put_on(view, typed, other, may_move, asked), None))
 
 
 def network_path(path: str) -> str:
