@@ -418,6 +418,15 @@ class Check:
         seen = self.seen(dialog)
         self.user.click((seen.name_box[0] + seen.name_box[2]) // 2, seen.name_box[1] - 90)
 
+    def name_in_the_box(self, dialog: int) -> str:
+        """Copied from there: the window goes on telling the old name when a file selected in its list has taken its place."""
+        left, top, right, bottom = self.seen(dialog).name_box
+        self.user.click((left + right) // 2, (top + bottom) // 2)
+        self.user.key("A", CONTROL)
+        self.user.key("C", CONTROL)
+        time.sleep(0.3)
+        return self.clipboard()
+
     def save(self, dialog: int) -> str:
         """A click on «Сохранить»; what the program got."""
         left, top, right, bottom = self.seen(dialog).save
@@ -452,8 +461,8 @@ class Check:
         script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
-                     self.a_new_folder, self.a_folder_not_named_yet, self.another_size, self.a_question, self.a_browser,
-                     self.other_windows, self.hangs, self.without_the_count, self.windows_own):
+                     self.a_new_folder, self.a_folder_not_named_yet, self.a_file_picked_in_the_list, self.another_size,
+                     self.a_question, self.a_browser, self.other_windows, self.hangs, self.without_the_count, self.windows_own):
             try:
                 part()
             except Exception as exc:
@@ -614,7 +623,24 @@ class Check:
         check(self.clipboard() == f"{OTHER} PANCH" and self.title(dialog) == "PDF", f"a folder is being named, and «PANCH» works: {self.clipboard()!r}")
         check(len(before) == 2 and there == before | {"PDF"}, f"… no folder got another name: {sorted(there)}")
         self.unharmed(dialog, "… and")
-        check(self.seen(dialog).name == NAME, f"… the name stays: {self.seen(dialog).name!r}")
+        there = self.name_in_the_box(dialog)
+        check(there == NAME, f"… the name stays: {there!r}")
+
+    def a_file_picked_in_the_list(self) -> None:
+        """Its name goes to the name box, and a button leaves it there."""
+        folder = self.home / "picked" / OTHER
+        folder.mkdir(parents=True)
+        (folder / FIRST).write_text("the client's", encoding="utf-8")
+        dialog = self.ask("save", folder)
+        self.panel_is_on(dialog)
+        left, top = self.seen(dialog).window[:2]
+        self.user.click(left + 140, top + 183)                   # the first row
+        time.sleep(0.5)
+        told = self.seen(dialog).name
+        self.press(1)
+        self.user.key("V", CONTROL)
+        got = self.save(dialog)
+        check(got == rf"OK {folder}\PDF\{OTHER} PANCH{FIRST}", f"a file picked in the list (the window told {told!r}): {got!r}")
 
     def resized(self, dialog: int, width: int) -> None:
         self.user.user32.SetWindowPos(dialog, None, 10, 60, width, 640, 0x0004)
@@ -685,7 +711,7 @@ class Check:
             time.sleep(wait)
             self.user.key(ESCAPE)
             self.idle()
-            names.append(self.seen(dialog).name)
+            names.append(self.name_in_the_box(dialog))
         check(set(names) == {NAME}, f"… answered with a no while a button is at work, the name stays: {names}")
         self.unharmed(dialog, "… and")
         there = {f.name: f.read_text(encoding="utf-8") for f in (self.order / "PDF").iterdir()}
