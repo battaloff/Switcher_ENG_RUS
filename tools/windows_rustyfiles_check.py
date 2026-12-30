@@ -272,6 +272,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
 
 
 if __name__ == "__main__":
+    sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "windows_list_typing.py"), sys.argv[1]], check=False).returncode)
     threading.excepthook = lambda what: check(False, f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), *sys.argv[3:4])
     sys.exit(1 if failed else 0)
