@@ -45,6 +45,7 @@ ORDER, OTHER, SHARED, NAME = "AKVAREL тест     4 pl", "ZEBRA     2 pl", "GEP
 log = logging.getLogger("check")
 lines: list[str] = []
 failed: list[str] = []
+went_well: list[str] = []                     # parts of the check nobody has been told of yet
 
 #: the other program: does what ``asks.txt`` says ("save|folder|name"), tells in ``answer.txt`` what it got
 PROGRAM = r"""
@@ -117,13 +118,24 @@ def check(right: bool, what: str) -> bool:
     return right
 
 
-def report(part: str) -> None:
-    """What was said since the last one, where it can be read without the job's log (an annotation holds 4 KB)."""
-    if lines and os.environ.get("GITHUB_ACTIONS") == "true":
-        text = "\n".join(lines).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-        level = "error" if any(line.startswith("FAIL") for line in lines) else "notice"
-        print(f"::{level} title=RustyFiles' save window, {part}::{text}", flush=True)
+def report(part: str, last: bool = False) -> None:
+    """What was said since the last one, where it can be read without the job's log.  An annotation holds 4 KB, and only ten
+    notices of a step are kept: parts that went well share one."""
+    said, wrong = "\n".join([f"[{part}]", *lines]), any(line.startswith("FAIL") for line in lines)
     lines.clear()
+    if went_well and (wrong or last or len("\n".join([*went_well, said]).encode()) > 4000):
+        annotate("notice", "\n".join(went_well))
+        went_well.clear()
+    if wrong or last:
+        annotate("error" if wrong else "notice", said)
+    else:
+        went_well.append(said)
+
+
+def annotate(level: str, text: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        print(f"::{level} title=RustyFiles' save window::{text}", flush=True)
 
 
 def until(true, seconds: float, step: float = 0.1):
@@ -818,7 +830,7 @@ def main(program: Path, pictures: Path) -> None:
         for line in said[-14:]:
             say(f"       {line[:200]}")
         say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
-        report("the end")
+        report("the end", last=True)
 
 
 def show(name: str, pictures: Path) -> None:
