@@ -316,6 +316,7 @@ class Check:
         subprocess.run(["net", "share", f"{self.share}={home}", f"/grant:{os.environ['USERNAME']},full"], capture_output=True, check=True)
         config = Config()
         config.ai.enabled = config.updates.check_automatically = False
+        config.snippets = {"015": "015-510-400_4_"}
         config.save_bar.buttons.append(new_folder_button().to_dict())
         self.root, self.app = gui.make_root(), App(config)
         self.said: list[str] = []
@@ -436,9 +437,9 @@ class Check:
         script = self.home / "program.ps1"
         script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
-        for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.on_a_share, self.a_new_folder,
-                     self.another_size, self.a_question, self.other_windows, self.hangs, self.without_the_count,
-                     self.windows_own):
+        for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
+                     self.a_new_folder, self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs,
+                     self.without_the_count, self.windows_own):
             try:
                 part()
             except Exception as exc:
@@ -517,7 +518,7 @@ class Check:
     def already_in_pdf(self) -> None:
         dialog = self.ask("save", self.order / "PDF")            # (the last one was left in the Russian layout)
         self.panel_is_on(dialog)
-        check(self.user.layout(dialog) == "EN", f"a new save window is in the English layout: {self.user.layout(dialog)}")
+        check(until(lambda: self.user.layout(dialog) == "EN", 3), f"a new save window is in the English layout: {self.user.layout(dialog)}")
         took = self.press(0)
         there = self.clipboard()
         check(there == ORDER, f"in «PDF» the name of the folder around it is copied: {there!r} in {took:.2f} s")
@@ -526,6 +527,17 @@ class Check:
         self.user.types("1")
         got = self.save(dialog)
         check(got == rf"OK {self.order}\PDF\1{NAME}", f"the caret is before the name: {got!r}")
+
+    def a_template(self) -> None:
+        """A file name completed as it is typed («Дописывание»)."""
+        dialog = self.ask("save", self.order / "PDF", "x")
+        self.panel_is_on(dialog)
+        self.user.types("015")                                   # (the name offered is selected)
+        until(lambda: self.seen(dialog).name == "015-510-400_4_", 3)
+        there = self.seen(dialog).name
+        self.user.types("a")
+        got = self.save(dialog)
+        check(got == rf"OK {self.order}\PDF\015-510-400_4_a.pdf", f"a name completed by a template: {there!r}, {got!r}")
 
     def on_a_share(self) -> None:
         order = rf"\\localhost\{self.share}\{SHARED}"
@@ -632,6 +644,42 @@ class Check:
         there = [f.name for f in (self.order / "PDF").iterdir()]
         check((self.order / "PDF" / NAME).read_text(encoding="utf-8") == "the client's" and there == [NAME], f"… nothing is changed: {there}")
         (self.order / "PDF" / NAME).unlink()
+
+    def a_browser(self) -> None:
+        """A page saved from Edge: a program that knows nothing of this check, with a file type of its own."""
+        from switcher.platform import win_events, win_explorer, win_rustyfiles
+
+        page = self.home / "page.html"
+        page.write_text("<title>page</title><p>text", encoding="utf-8")
+        edge = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"
+        as_a_user(f'"{edge}" "--user-data-dir={self.home / "edge"}" --no-first-run --no-default-browser-check --no-sandbox "{page.as_uri()}"')
+        browser = until(lambda: self.user.windows(lambda hwnd: win_explorer.class_name(hwnd) == "Chrome_WidgetWin_1"
+                                                  and win_events._title(hwnd).startswith("page")), 40)
+        if not browser:
+            say(f"     Edge has not come up ({edge.exists()}): not tried")
+            return
+        self.user.bring(browser[0])
+        time.sleep(3)
+        self.user.key("S", CONTROL)
+        found = until(lambda: self.user.windows(win_rustyfiles.is_rustyfiles), 20)
+        if not check(bool(found), "Edge gets RustyFiles' save window"):
+            return
+        dialog = found[0]
+        check(self.panel_is_on(dialog), "… with the panel")
+        say(f"     {self.describe(dialog)}; it tells {self.seen(dialog)}")
+        self.user.key("L", CONTROL)
+        self.app.backend.type_text(str(self.other) + "\\")
+        self.user.key(ENTER)
+        until(lambda: self.title(dialog) == OTHER, 5)
+        took = self.press(1)
+        there = self.clipboard()
+        check(there == f"{OTHER} PANCH" and self.title(dialog) == "PDF", f"… «PANCH» there: {there!r}, {self.title(dialog)!r} in {took:.2f} s")
+        self.user.key("V", CONTROL)
+        self.save(dialog)
+        saved = until(lambda: [f.name for f in (self.other / "PDF").iterdir() if f.suffix in (".htm", ".html")], 10)
+        check(bool(saved) and saved[0].startswith(there + "page"), f"… and the page is saved there: {saved}")
+        for hwnd in browser:
+            self.user.close(hwnd)
 
     def other_windows(self) -> None:
         from switcher.platform import win_rustyfiles_save

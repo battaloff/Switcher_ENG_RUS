@@ -363,7 +363,6 @@ class SaveBarPanel:
             notify(f"Панель «Сохранить как»: ошибка — {exc}")
             return None
 
-
     def _new_folder(self, dialog: int) -> str | None:
         """The dialog's own «Новая папка»: a folder appears and its name is ready to be typed.
         Returns the new folder's name ("" when it can't be seen: not a folder on a disk, or the one

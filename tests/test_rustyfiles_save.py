@@ -26,6 +26,7 @@ class Window:
         self.pressed, self.happens = [], {}                # what the user does right after that press
         self.front, self.held, self.click, self.deaf = True, 0.0, False, 0
         self.late, self.due = 0.0, None                    # it takes Ctrl+L so many seconds later
+        self.mute = 0                                      # so often it does not tell the name in the name box
 
     # -- the clock
     def sleep(self, seconds):
@@ -70,6 +71,9 @@ class Window:
         self.focus = "question"
 
     def file_name(self):
+        if self.mute:
+            self.mute -= 1
+            return None
         return self.name
 
     def set_file_name(self, text):
@@ -165,7 +169,8 @@ def test_a_button_reads_the_folder_opens_pdf_and_leaves_the_name_alone():
     assert window.at == ORDER + r"\PDF" and unharmed(window)
     assert (window.focus, window.caret, window.selected) == ("name", 0, False)
     assert window.clipboard == "PANCH_AKVAREL тест     4 pl"
-    assert "PDF\\" in window.pressed                        # not a long path: the window looks up every letter of it
+    # «PDF\», not a long path: the window looks up every letter of it
+    assert window.pressed == ["ctrl+l", "ctrl+c", "shift+tab", "ctrl+l", "PDF\\", "ctrl+enter", "home"]
 
 
 def test_a_disk_and_a_long_path_are_folders_too():
@@ -179,6 +184,13 @@ def test_its_first_page_is_no_folder_and_the_clipboard_stays():
     window = Window(at="Главная")
     assert its(window).folder() is None
     assert window.clipboard == "было" and window.focus == "name" and unharmed(window)
+    assert its(Window(folders=[])).folder() is None        # (somebody has deleted it)
+    window = Window()
+    window.deaf, window.selected = 2, True                 # Ctrl+L goes by, twice: the file's name is copied
+    assert its(window).folder() is None and window.clipboard == "было"
+    window = Window()
+    window.deaf, window.focus = 1, "list"                  # … once
+    assert its(window).folder() == (ORDER, "AKVAREL тест     4 pl")
 
 
 def test_keys_wait_until_the_hotkey_is_let_go():
@@ -187,7 +199,12 @@ def test_keys_wait_until_the_hotkey_is_let_go():
     assert its(window).folder() and window.now > 1.2
     window = Window()
     window.held = 60
-    assert its(window).folder() is None and not window.pressed
+    assert its(window).folder() is None and not its(window).new_folder() and not window.pressed
+    window = Window()
+    panel = its(window)
+    panel.folder()
+    window.pressed, window.held = [], 60                   # pressed again meanwhile
+    assert not panel.go_into(ORDER + r"\PDF") and not window.pressed
 
 
 def test_no_key_goes_to_another_window():
@@ -229,6 +246,12 @@ def test_a_click_meanwhile_and_it_tries_again():
     assert panel.go_into(ORDER + r"\PDF")
     assert window.at == ORDER + r"\PDF" and unharmed(window)
     assert window.pressed.count("ctrl+enter") == 1
+    window = Window()
+    panel = its(window)
+    panel.folder()
+    clicks()                                               # before anything was typed: it is asked first where it is now
+    assert panel.go_into(ORDER + r"\PDF") and unharmed(window)
+    assert window.pressed.count("PDF\\") == window.pressed.count("ctrl+enter") == 1
 
 
 def test_a_click_in_the_name_box_while_the_folder_is_read():
@@ -281,6 +304,23 @@ def test_what_the_name_box_took_is_taken_out_of_it_and_nothing_is_saved():
     assert panel.go_into(ORDER + r"\PDF")
     assert window.at == ORDER + r"\PDF" and unharmed(window)
     assert window.pressed.count("ctrl+enter") == 1
+
+
+@pytest.mark.parametrize("told", [0, 1])
+def test_enter_is_not_pressed_without_knowing_where_the_text_went(told):
+    """The window does not say what is in the name box (before the typing, after it): the text may be there."""
+    window = Window()
+    panel = its(window)
+    panel.folder()
+    window.deaf, names = 1, [NAME] * told
+    window.file_name = lambda: names.pop() if names else None
+    assert not panel.go_into(ORDER + r"\PDF", 0.3)
+    assert window.at == ORDER and not window.saved and "ctrl+enter" not in window.pressed
+    window = Window()
+    panel = its(window)
+    panel.folder()
+    window.deaf, window.mute = 1, 2 - told                 # … and then it does
+    assert panel.go_into(ORDER + r"\PDF") and window.at == ORDER + r"\PDF" and unharmed(window)
 
 
 def test_it_does_not_come_back_from_a_folder_the_user_has_opened():

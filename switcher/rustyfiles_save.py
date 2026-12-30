@@ -116,7 +116,7 @@ class SaveWindow:
             if path:
                 self._read = title, path
                 return path, ntpath.basename(path) or path
-        self.keys.put_back()
+            self.keys.put_back()
         return None
 
     def _user_clicked(self) -> bool:
@@ -176,12 +176,14 @@ class SaveWindow:
 
     def _type_into_the_address_box(self, text: str) -> bool:
         before = self.keys.file_name()
-        if self._user_clicked() or not self._open_address_box():
+        if before is None or self._user_clicked() or not self._open_address_box():
             return False
         self.keys.type(text)
         self._sleep(TYPED)
         now = self.keys.file_name()
-        if before is not None and now is not None and text in now and text not in before:
+        if now is None:                            # it does not say where the text went
+            return False
+        if text in now and text not in before:
             log.info("save bar: RustyFiles: the name box took what was typed: %r, was %r", now, before)
             self.keys.set_file_name(before)
             return False
