@@ -1,26 +1,32 @@
-﻿; AutoHotkey v1.  RustyFiles для своих скриптов: какая папка выделена, и как выделить её снова.
+﻿; AutoHotkey v1.  RustyFiles для своих скриптов: какие папки выделены, и как выделить папку снова.
 ; Отвечает сама RustyFiles, если в ней включено: Настройки → Система → Инструменты →
 ; «Разрешить скриптам получать список открытых папок».
 
-; Папка (или файл), выделенная в окне hwnd: её путь.  Пусто — ничего или несколько, тогда в why написано почему.
+; Окно hwnd — её ли это окно.
+IsRustyFiles(hwnd) {
+    WinGet, program, ProcessName, ahk_id %hwnd%
+    return program = "rustyfiles.exe"
+}
+
+; Что выделено в окне hwnd: список путей.  Пустой — ничего; если этого не узнать, в why написано почему.
 SelectedInRustyFiles(hwnd, ByRef why := "") {
     paths := RustyFilesTab(hwnd)
     why := paths = "off" ? "RustyFiles не показывает другим программам, что в ней выделено.`n`nВключите в RustyFiles:`nНастройки → Система → Инструменты →`n«Разрешить скриптам получать список открытых папок»."
-        : paths = "?" ? "Не вижу, что выделено в этом окне."
-        : paths = "" ? "Ничего не выделено. Выделите одну папку."
-        : InStr(paths, "`n") ? "Выделено несколько. Выделите одну папку." : ""
-    return why = "" ? paths : ""
+        : paths = "?" ? "Не вижу, что выделено в этом окне RustyFiles." : ""
+    return why = "" && paths != "" ? StrSplit(paths, "`n") : []
 }
 
-; Папку переименовали — RustyFiles сняла с неё выделение.  Вернуть его, чтобы следующая клавиша сработала сразу:
-; курсор остался на той же строке; если на ней уже другая папка, не трогать ничего.
-SelectAgainInRustyFiles(hwnd, path) {
+; Папку before переименовали в path — RustyFiles сняла с неё выделение.  Вернуть его, чтобы следующая клавиша сработала
+; сразу: курсор остался на той же строке; если на ней или выделена уже другая папка, не трогать ничего.
+SelectAgainInRustyFiles(hwnd, path, before) {
     pressed := false
     Loop, 30 {
         Sleep, 50                                    ; новое имя RustyFiles видит не сразу
         selected := RustyFilesTab(hwnd, cursor)
         if (selected = path)
             return true
+        if (selected != "" && selected != before && selected != "?" && selected != "off")
+            return false                             ; уже выделили другую
         if (!pressed && selected = "" && cursor = path && WinActive("ahk_id " . hwnd)) {
             Send, ^{Space}
             pressed := true
@@ -62,12 +68,19 @@ RustyFilesTab(hwnd, ByRef cursor := "") {
         tab := window.tabs[window.active_tab + 1]    ; у них счёт с нуля
         if (!IsObject(tab) || tab.selection_unavailable)
             return "?"
-        cursor := tab.cursor, paths := ""
+        cursor := RustyFilesPlain(tab.cursor), paths := ""
         for number, path in tab.selection
-            paths .= (number > 1 ? "`n" : "") . path
+            paths .= (number > 1 ? "`n" : "") . RustyFilesPlain(path)
         return paths
     }
     return "?"
+}
+
+; Путь без приставки длинных путей: \\?\UNC\сервер\… → \\сервер\…
+RustyFilesPlain(path) {
+    if (SubStr(path, 1, 8) = "\\?\UNC\")
+        return "\\" . SubStr(path, 9)
+    return SubStr(path, 1, 4) = "\\?\" ? SubStr(path, 5) : path
 }
 
 ; Разбор JSON с места at: {…} и […] — объекты (списки с 1), true — 1, false и null — пусто.

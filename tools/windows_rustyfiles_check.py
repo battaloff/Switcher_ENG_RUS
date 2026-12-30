@@ -5,8 +5,8 @@
 PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build (github.com/gelenmedya/rustyfiles/releases): that
 one keeps its settings beside itself.  Its switch for scripts is off at first: F9, pressed as a key, must say so and its
 button must open the switch; the switch is clicked, and from then on F9 and Shift+F9 must see the selected order folder
-(made-up names), on a network share too.  With AutoHotkey v1 a script like the shop's F8 (tools/rustyfiles.ahk) renames
-the folder, and F9 must see it right after.  Pictures go to OUT_DIR.  Not a step of the build: another project's
+(made-up names), on a network share too.  With AutoHotkey v1 a script made like the shop's F8 (tools/rustyfiles.ahk)
+renames the folder, and F9 must see it right after; several folders at once too.  Pictures go to OUT_DIR.  Not a step of the build: another project's
 download must not hold a release up (.github/workflows/rustyfiles.yml).
 """
 
@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("SWITCHER_HOME", tempfile.mkdtemp(prefix="switcher-rustyfiles-"))
-F8, F9, SHIFT, ALT, UP = 0x77, 0x78, 0x10, 0x12, 0x26
+F8, F9, SHIFT, CONTROL, ALT, UP = 0x77, 0x78, 0x10, 0x11, 0x12, 0x26
 PRESSES = 20
 KEYUP, EXTENDED = 0x0002, 0x0001
 SETTINGS = """language = "ru-RU"
@@ -35,25 +35,34 @@ show_whats_new = false
 quick_setup_closed = true
 background_offered = true
 """
-# signs the folder like the shop's F8, or takes its signature off again
+# signs the selected folders like the shop's F8, or takes the signature off again; put together the way that script is
 F8_SCRIPT = """#NoEnv
 #NoTrayIcon
 #SingleInstance Force
+SetBatchLines, -1
+StringCaseSense, Locale
+GroupAdd, Explorer, ahk_class CabinetWClass
+GroupAdd, Explorer, ahk_exe rustyfiles.exe
 FileAppend, ready`n, {log}, UTF-8-RAW
-#IfWinActive ahk_exe rustyfiles.exe
-F8::
-hwnd := WinExist("A")
-path := SelectedInRustyFiles(hwnd, why)
-target := RegExReplace(path, "     7 pl$", "", signed)
-if (!signed)
-    target .= "     7 pl"
-if (path != "")
-    FileMoveDir, %path%, %target%, R
-failed := ErrorLevel
-again := path != "" && SelectAgainInRustyFiles(hwnd, target)
-FileAppend, pressed: %path%|%why%|%failed%|%again%`n, {log}, UTF-8-RAW
-return
+Return
+
+#IfWinActive ahk_group Explorer
+F8::SignFolders()
 #IfWinActive
+
+SignFolders() {
+    hwnd := WinExist("A")
+    paths := IsRustyFiles(hwnd) ? SelectedInRustyFiles(hwnd, why) : []
+    failed := 0
+    for _, path in paths {
+        target := RegExReplace(path, "     7 pl$", "", signed)
+        if (!signed)
+            target .= "     7 pl"
+        failed += !DllCall("MoveFileW", "Str", path, "Str", target)
+    }
+    again := paths.Length() = 1 && SelectAgainInRustyFiles(hwnd, target, paths[1])
+    FileAppend, % "pressed: " . paths.Length() . " folders, " . path . "|" . why . "|" . failed . "|" . again . "`n", {log}, UTF-8-RAW
+}
 """
 lines: list[str] = []
 failed: list[str] = []
@@ -251,6 +260,19 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
                                         f"{right} of {PRESSES}; the first F8 took {times[0]:.2f} s, the longest {max(times):.2f} s")
                 check(max(times) < 3, f"F8 does not keep anyone waiting, {where}")
             picture("4 after F8")
+            # several folders at once, as in Explorer
+            check(in_front(show(akvarel)), "RustyFiles is in front, for several folders")
+            both = [akvarel, renamed]
+            for wanted in ([order.with_name(f"{order.name}     7 pl") for order in both], both):
+                user32.keybd_event(CONTROL, 0, 0, 0)
+                key(ord("A"))
+                user32.keybd_event(CONTROL, 0, KEYUP, 0)
+                time.sleep(0.5)
+                key(F8)
+                until(lambda wanted=wanted: all(order.is_dir() for order in wanted), 5)
+                check(all(order.is_dir() for order in wanted), f"F8 renames all the selected folders: "
+                      f"{sorted(entry.name for entry in day.iterdir())}; {log.read_text(encoding='utf-8').splitlines()[-1]!r}")
+                time.sleep(1)
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
         until(lambda: not windows(), 10)
