@@ -98,7 +98,12 @@ class User:
         return {0x409: "EN", 0x419: "RU"}.get((self.user32.GetKeyboardLayout(thread) or 0) & 0xFFFF, "?")
 
     def set_layout(self, which: str) -> None:
-        self.user32.PostMessageW(self.front(), 0x50, 0, self.user32.LoadKeyboardLayoutW(which, 0) or 0)
+        from switcher.platform.windows import GUITHREADINFO
+
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        self.user32.GetGUIThreadInfo(self.user32.GetWindowThreadProcessId(self.front(), None), ctypes.byref(info))
+        # (a file dialog passes the request on only from the control that has the keyboard)
+        self.user32.PostMessageW(info.hwndFocus or self.front(), 0x50, 0, self.user32.LoadKeyboardLayoutW(which, 0) or 0)
         until(lambda: self.layout() == {EN_LAYOUT: "EN", RU_LAYOUT: "RU"}[which], 3)
         time.sleep(1.2)                                          # and the letters typed before are forgotten
 
@@ -207,6 +212,7 @@ def explorer(user: User, sent: list[str], home: Path) -> None:
 
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
     from switcher.platform.win_lists import _keyboard_in
+    from switcher.platform.win_savebar import Parts, get_text
 
     answer = home / "chosen.txt"
     script = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; "
@@ -228,7 +234,9 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
     before = _keyboard_in(user.front()), user.layout()
     user.types("ghbdtn")
     time.sleep(2.5)
-    say(f"     the dialog {user.title()!r}: the keyboard is in {before}, then in {_keyboard_in(user.front()), user.layout()}")
+    box = Parts(user.front()).file_edit
+    say(f"     the dialog {user.title()!r}: the keyboard is in {before}, then in {_keyboard_in(user.front()), user.layout()}; "
+        f"the file name is {get_text(box) if box else None!r}")
     user.key(RETURN)                                             # opens the file the list is on
     until(answer.exists, 10)
     chosen = Path(answer.read_text(encoding="utf-8")).name if answer.exists() else "nothing was opened"

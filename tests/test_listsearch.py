@@ -232,6 +232,22 @@ def test_letters_typed_while_it_was_looking_are_looked_for_too(explorer):
     assert on(explorer) == "Привет мир     4 pl" and explorer.layout == RU
 
 
+def test_a_search_that_hangs_does_not_stop_the_next_one(explorer):
+    # Explorer opened the folder and does not answer about the list that was there before
+    waiting, run_async = [], explorer.controller._run_async
+    explorer.controller._run_async = lambda work, done: waiting.append((work, done))
+    explorer.keys("ghb\n")
+    explorer.controller._run_async = run_async
+    explorer.wait(3)
+    explorer.keys("ghb")
+    assert on(explorer) == "Привет дом     2 pl" and explorer.layout == RU
+    explorer.click()
+    explorer.on = 0
+    work, done = waiting.pop()
+    done(work())                                             # it does answer, at last
+    assert explorer.on == 0 and explorer.controller._looking is None
+
+
 def test_a_failed_search_does_not_stop_the_next_one(explorer):
     def broken(typed, meant, still):
         raise OSError("Explorer does not answer")

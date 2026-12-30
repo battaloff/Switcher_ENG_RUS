@@ -124,7 +124,8 @@ class Controller:
         self._expansion: tuple[str, str] | None = None  # (typed, written) of the last snippet, for undo
         self._listed: listsearch.Name | None = None  # a name being typed into a list of files
         self._command_at = float("-inf")  # the last key that is neither a letter nor a space: Delete, F2, Enter, arrows…
-        self._looking = False  # the backend is looking for it there
+        self._looks = 0  # how many times the backend was asked to look for one there…
+        self._looking: tuple[int, float] | None = None  # …which of them it is at, and since when
         self._later: Callable[[float, Callable[[], None]], None] = self._thread_later
         self._typed_at = float("-inf")  # the last character, delimiter or backspace
         self._selection_unsure = False  # the selection fix made a bold guess
@@ -362,23 +363,25 @@ class Controller:
 
     def _look_in_list(self) -> None:
         find = getattr(self.backend, "find_in_list", None)
-        if find is None or self._looking:
+        if find is None or self._looking is not None and self._now - self._looking[1] < listsearch.STUCK:
             return  # (the answer looks again if more letters came meanwhile)
-        self._looking = True
+        self._looks += 1
+        look, self._looking = self._looks, (self._looks, self._now)
         name, count = self._listed, len(self._listed.keys)
         typed, meant = (name.text(self.keyboard, lang) for lang in (name.lang, other(name.lang)))
         # Moving the list from outside overtakes the keys a busy program has not got to yet: Delete would take the
         # folder that was only looked for.  So not soon after such a key: then the name is typed again, in its turn.
         settled = self._now - self._command_at > listsearch.SETTLED
         self._run_async(lambda: find(typed, meant, lambda: settled and self._listed is name),
-                        lambda found: self.post(lambda: self._looked_in_list(name, count, found)))
+                        lambda found: self.post(lambda: self._looked_in_list(look, name, count, found)))
 
-    def _looked_in_list(self, name: listsearch.Name, count: int, found: object) -> None:
+    def _looked_in_list(self, look: int, name: listsearch.Name, count: int, found: object) -> None:
         """``found``: "selected" — the list is on it; "retype" — it is there, but has to be typed again; "unread" —
         the names can't be read, so the letters themselves must tell; anything else — nothing to do.
 
         One letter is not a reason to change the layout (it only goes from name to name), so it is not typed again."""
-        self._looking = False
+        if self._looking is not None and self._looking[0] == look:
+            self._looking = None
         if self._listed is not name:
             if self._listed is not None:
                 self._look_in_list()  # another name was begun meanwhile

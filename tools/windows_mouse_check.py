@@ -280,8 +280,9 @@ def main() -> int:
 
     def take_dialog(seconds: float) -> int:
         """The save dialog when it is there, put in its place."""
-        until(find_dialog, seconds)
-        found = find_dialog()
+        seen: list[int] = []                      # (a second look found it half-built once, and gone)
+        until(lambda: seen.append(find_dialog()) or seen[-1], seconds)
+        found = seen[-1]
         if found:
             time.sleep(1.0)
             user32.SetWindowPos(found, None, 20, 20, 960, 560, 0x0004 | 0x0010)
