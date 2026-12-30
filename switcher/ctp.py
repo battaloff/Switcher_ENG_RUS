@@ -2,10 +2,10 @@
 
 The shop's CtP output share is ``<main folder>\\<year>\\<month>\\<day>\\<order folder>``; the order
 folder holds a ``PDF`` folder with one PDF per set of plates, named
-``<plate size>_<plates>_<client>_<job>.pdf`` (``745-605_4+k_some client_job.pdf``).  The shop's
-AutoHotkey scripts sign the folder with the number of plates (F8: ``Order     9 pl``) and give it an
-order number (F7: ``Order   (id_63215)     9 pl``, PDFs ``… (id_63215_01).pdf``).  F9 enters the
-order into the shop's CRM; this module decides, from names alone, whether a folder may be entered
+``<plate size>_<plates>_<client>_<job>.pdf`` (``745-605_4+k_some client_job.pdf``).  F8 signs
+the folder with the number of plates (``Order     9 pl``, ctp_plates.py); the shop's AutoHotkey script F7, or
+F9 itself, gives it an order number (``Order   (id_63215)     9 pl``, PDFs ``… (id_63215_01).pdf``).  F9 enters
+the order into the shop's CRM; this module decides, from names alone, whether a folder may be entered
 and what its CRM row is.  Anything doubtful is a :class:`Refusal` with the reason for the operator:
 he fixes the folder and presses again.
 
@@ -386,7 +386,15 @@ def read_order(path: str, roots: Iterable[str], disk: Disk, today: datetime.date
         raise Refusal("В папке PDF разных форматов: " + ", ".join(sorted({file_head(p.name) for p in pdfs})) + ".")
     plates = sum(p.plates for p in pdfs)
     if plates != int(signed.group(1)):
-        raise Refusal(f"По файлам {plates} пл., в имени папки {signed.group(1)} — пересчитайте (F8).")
+        beside = [e.name for e in items if e.name.lower().endswith(".pdf") and PLATE_NAME.match(e.name)]
+        why = ""                                               # F8 counts some files otherwise (ctp_plates.count)
+        if numbered and fresh:
+            before = {unnumbered(p.name) for p in numbered}
+            old = [p for p in fresh if unnumbered(p.name) in before] or fresh
+            why = f" «{old[0].name}» здесь без номера, а у остальных он есть: если это старый файл, уберите его из «PDF»."
+        elif beside and not numbered:
+            why = f" F8 считает и «{beside[0]}» рядом с папкой «PDF»: перенесите его в «PDF» или уберите."
+        raise Refusal(f"По файлам {plates} пл., в имени папки {signed.group(1)} — пересчитайте (F8).{why}")
     notes = []
     copies_found = [p for p in pdfs if p.copy]
     if copies_found:
@@ -424,6 +432,11 @@ def _read_pdf(name: str, copies: str) -> Pdf:
             raise Refusal(f"Непонятный номер в имени PDF: «{name}».")
         order_id, number = tag.group(1), int(tag.group(2))
     return Pdf(name, plates, fmt, client_of_file(name), order_id, number, copy, name)
+
+
+def unnumbered(name: str) -> str:
+    """A PDF's name as it was before the order got its number, to compare: spaces and the case do not matter."""
+    return ID_TAG.sub("", name.lower()).replace(" ", "")
 
 
 def _check_numbers(pdfs: list[Pdf], order_id: str | None) -> None:

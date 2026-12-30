@@ -4,7 +4,8 @@ and the folder signed with them: «Acme   (id_42262)» → «Acme   (id_42262)  
 It takes the place of the shop's AutoHotkey script («Лучше сделай всё в Switcher без зависимости от ahk»), so the rules
 and the words are that script's; the owner checked them on 4387 folders signed by hand.  Where it goes another way:
 parts of one PDF stay one file when F7 or F9 has numbered them, a name with no number or 0 for the plates is asked about,
-and a CorelDRAW file lying in the folder of a day does not make its orders «folders inside an order».
+a CorelDRAW file lying in the folder of a day does not make its orders «folders inside an order», and a PDF put into an
+order that has its numbers already is asked about: the script left it out, and then F9 found more plates than were signed.
 
 Pure: folders are read through a :class:`ctp.Disk` and renamed through :class:`ctp_number.Files`.
 """
@@ -38,6 +39,7 @@ class Found:
     """What the PDFs of a folder say."""
     counted: list[int] = field(default_factory=list)      # plates, file by file
     unknown: list[str] = field(default_factory=list)      # the number is not understood
+    fresh: dict[str, int] = field(default_factory=dict)   # no order number, and others have one: new files? (plates)
     lines: list[str] = field(default_factory=list)        # every PDF: its plates, or why it does not count
     orders: str = ""                                      # a folder inside that shows there are other orders here
 
@@ -69,7 +71,12 @@ class Look:
     def question(self) -> str:
         found = self.found
         return (f"«{self.name}»: {found.plates} pl по {len(found.counted)} PDF. Не понял число пластин здесь — эти PDF не "
-                "посчитаны:\n" + _some(found.unknown))
+                f"посчитаны:\n{_some(found.unknown)}\nВсё равно подписать папку?")
+
+    def new_files(self) -> str:
+        found = self.found
+        return (f"«{self.name}»: у этих PDF нет номера, а у остальных он есть:\n{_some(list(found.fresh))}\nЭто новые файлы? "
+                f"С ними будет {found.plates + sum(found.fresh.values())} pl, без них — {found.plates} pl.")
 
     def explain(self) -> str:
         """Shift+F8: how it is counted."""
@@ -79,13 +86,14 @@ class Look:
 
 
 def look(path: str, roots: Iterable[str], disk: ctp.Disk, is_folder: Callable[[str], bool],
-         network_path: Callable[[str], str] = str) -> Look:
-    """The folder and what F8 makes of it.  ``path``: as the window has it («Z:\\…»), so that it sees the new name."""
+         network_path: Callable[[str], str] = str, new_files: bool = False) -> Look:
+    """The folder and what F8 makes of it.  ``path``: as the window has it («Z:\\…»), so that it sees the new name;
+    ``new_files``: see ``count``."""
     name = split(path)[1]
     seen = Look(path, name)
     try:
         seen.problem = _not_an_order(path, _depth(network_path(path), roots), disk, is_folder)
-        found = seen.found = Found() if seen.problem else count(path, disk)
+        found = seen.found = Found() if seen.problem else count(path, disk, new_files)
     except Refusal as refusal:
         seen.problem = f"«{name}» — {refusal}"
     if seen.problem:
@@ -143,20 +151,28 @@ def _list(path: str, disk: ctp.Disk) -> list[ctp.Entry]:
         raise Refusal(f"не могу прочитать папку «{split(path)[1]}»: {exc.strerror or exc}.") from None
 
 
-def count(path: str, disk: ctp.Disk) -> Found:
+def count(path: str, disk: ctp.Disk, new_files: bool = False) -> Found:
     """The PDFs of the order folder and of the folders in it («PDF»).  Deeper ones, or CorelDRAW files in a folder
-    inside, mean that there are orders in it.  When some PDFs have F7's number, only those count: one without it beside
-    them is the same file before it was numbered."""
-    found, pdfs, seen = Found(), [], set()                # pdfs: (name, what stands for the plates, has a number)
+    inside, mean that there are orders in it.
+
+    When some PDFs have the order's number, only those count: one without it is the same file before it was numbered.
+    One that none of them was called like, in the same folder, may be new; ``new_files``: it is, and counts."""
+    found, pdfs, seen = Found(), [], set()                # pdfs: (name, what stands for the plates, its folder)
     found.orders = _scan(path, disk, 1, "", found, pdfs, seen)
     if found.orders:
         return found
-    numbered = any(has_id for _, _, has_id in pdfs)
-    for name, token, has_id in pdfs:
-        if numbered and not has_id:
-            found.lines.append(f"     —   {name}   (без id — это тот же PDF)")
-            continue
+    numbered = [(folder, ctp.unnumbered(name)) for name, _, folder in pdfs if _has_number(name)]
+    folders, before = {folder for folder, _ in numbered}, {name for _, name in numbered}
+    for name, token, folder in pdfs:
         plates = ctp.token_value(token)
+        if numbered and not _has_number(name):
+            if folder not in folders or ctp.unnumbered(name) in before:
+                found.lines.append(f"     —   {name}   (без id — это тот же PDF)")
+                continue
+            if not new_files:
+                found.fresh[name] = plates or 0
+                found.lines.append(f"     ?   {name}   (без id, а у других он есть: новый файл?)")
+                continue
         if plates:
             found.counted.append(plates)
             found.lines.append(f"{plates:6}   {name}")
@@ -164,6 +180,10 @@ def count(path: str, disk: ctp.Disk) -> Found:
             found.unknown.append(name)
             found.lines.append(f"     ?   {name}   (не понял «{token}»)")
     return found
+
+
+def _has_number(name: str) -> bool:
+    return "(id_" in name.lower()
 
 
 def _scan(path: str, disk: ctp.Disk, depth: int, top: str, found: Found, pdfs: list, seen: set[str]) -> str:
@@ -186,12 +206,12 @@ def _scan(path: str, disk: ctp.Disk, depth: int, top: str, found: Found, pdfs: l
             found.lines.append(f"     —   {name}   (нет размеров в начале — не форма)")
             continue
         whole = PART.sub("", name.lower())
-        key = ctp.ID_TAG.sub("", whole).replace(" ", "") if whole != name.lower() else whole
+        key = ctp.unnumbered(whole) if whole != name.lower() else whole
         if key in seen:
             found.lines.append(f"     —   {name}   (часть того же PDF)")
             continue
         seen.add(key)
-        pdfs.append((name, plate.group(1), "(id_" in name.lower()))
+        pdfs.append((name, plate.group(1), path))
     return ""
 
 

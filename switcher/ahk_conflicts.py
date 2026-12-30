@@ -164,7 +164,7 @@ def find_conflicts(text: str, config) -> list[Conflict]:
     conflicts = []
     titles = dict(ACTIONS)
     crm = config.ctp_crm            # F8 of «Внести в CRM» works in Explorer only: a script not for Explorer is no clash
-    counts = crm.roots and crm.count_plates and re.search(r"CabinetWClass|explorer\.exe", text, re.I)
+    counts = crm.roots and crm.count_plates and re.search(r"CabinetWClass|explorer\.exe", text, re.IGNORECASE)
     for hotkey in script_hotkeys(text):
         for name, spec in vars(config.hotkeys).items():
             if spec and takes(hotkey, spec):

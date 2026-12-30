@@ -39,7 +39,8 @@ of the tuning, README «Точность» and the CHANGELOG:
 Windows-only end-to-end checks run on CI: `tools/windows_smoke.py` (real typing into Notepad,
 Save As, snippets, AutoHotkey, recovery after lock/sleep), `tools/windows_mouse_check.py` (a real mouse on the
 «Сохранить как» panel and a window like F9's; `--library` shows the fault it is for), `tools/windows_list_check.py`
-(names typed into the lists of Explorer and an Open dialog; names given after F2 and a web form, with Tab), `tools/windows_update_smoke.py`,
+(names typed into the lists of Explorer and an Open dialog; names given after F2 and a web form, with Tab; F8 in Explorer
+on a disk, a share and a mapped drive), `tools/windows_update_smoke.py`,
 `packaging/windows/check_install.ps1`; build with `python packaging/windows/build.py`.
 
 ## Releasing (automatic)
@@ -171,6 +172,13 @@ resort up to 0.9.9 — it tries again instead, and never presses «Сохран�
 strip on the Tk thread that polls the foreground window; button work runs on its own thread). Its hotkeys are
 swallowed in `WindowsBackend._hook_filter` only while its dialog is in front. Settings: `Config.save_bar`.
 
+**«Подсчёт пластин».** F8 / Shift+F8 on order folders in Explorer or RustyFiles (`ctp_ui.CrmKeys._count`, `ctp_plates`):
+the plates by the names of the PDFs, written into the folder's name. The rules are the user's own AutoHotkey v1 script,
+ported word for word («Лучше сделай всё в Switcher без зависимости от ahk»); both were run on 3000 random folders (the script
+under Wine), and they differ only where the docstring of `ctp_plates.py` says so. The script itself is not in this repository:
+it has the share's address and a client's name in it. F9 must agree with what F8 signs, or the operator is sent from one key
+to the other for good: `ctp.read_order` says which file F8 counts otherwise. F9 pressed right after F8 waits for it.
+
 **«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer or RustyFiles (`ctp_ui.CrmKeys`, on a thread of its own):
 `ctp.read_order` (the folder's rules, pure), `ctp_number` (F7's counter and renaming), `ctp_reader` (the CRM's
 MySQL, SELECT only), `ctp_run` (the plan, Shift+F9's text), `ctp_crm` (the CRM's own forms over HTTP: add a row,
@@ -197,11 +205,11 @@ RustyFiles (`rustyfiles.py`, pure, and `platform/win_rustyfiles.py`) is a file m
 (github.com/gelenmedya/rustyfiles, Rust). It has no shell objects; a named pipe of its own
 (`\\.\pipe\rustyfiles-state-<user>-<session>`) answers every connection with a JSON of its windows, tabs and what is
 selected, but only while its switch «Разрешить скриптам получать список открытых папок» is on. It is off by default:
-then F9 says so (`SwitchedOff`) and its button opens that switch by RustyFiles' own link. When another program renames
-the selected folder (F7, F8), RustyFiles drops the selection and leaves only the keyboard cursor on that row; F9 never
-goes by the cursor, for another folder may be there by then. `tools/rustyfiles.ahk` has the functions for the shop's
-own AutoHotkey v1 scripts: what is selected, and selecting a folder again after renaming it. F8 deletes in RustyFiles
-when its «Клавиши Total Commander» are on (off by default). `tools/windows_rustyfiles_check.py` tries all of this on
+then F8 and F9 say so (`SwitchedOff`) and their button opens that switch by RustyFiles' own link. When another program
+renames the selected folder (F8), RustyFiles drops the selection and leaves only the keyboard cursor on that row; F9 never
+goes by the cursor, for another folder may be there by then: `select_again` puts the selection back right after F8's
+renaming (Ctrl+Space, only with the cursor on the new name). F8 deletes in RustyFiles when its «Клавиши Total Commander»
+are on (off by default): Switcher's hook keeps the key from it. `tools/windows_rustyfiles_check.py` tries all of this on
 the real program, in a workflow of its own (`rustyfiles.yml`, with `windows_list_check.py` on it too) that runs only
 when these files change.
 

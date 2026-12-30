@@ -120,28 +120,31 @@ class CrmKeys:
             return
         self._enter(path, settings, p)
 
-    def _count(self, chosen: list[str] | None, hwnd: int, p, show: bool = False, anyway: bool = False) -> None:
-        """F8: the selected folders are signed with their plates.  ``show``: only how they are counted; ``anyway``: also
-        the ones with a PDF whose number is not understood (the window's button)."""
+    def _count(self, chosen: list[str] | None, hwnd: int, p, show: bool = False, new_files: bool | None = None,
+               anyway: bool = False) -> None:
+        """F8: the selected folders are signed with their plates.  ``show``: only how they are counted.  The answers of
+        its window: ``new_files`` — whether a PDF without the order's number counts, ``anyway`` — sign it though the
+        plates of some PDF are not understood."""
         if chosen is None:
             raise Refusal("Не вижу, что выделено в этом окне. Выделите папку заказа и нажмите ещё раз.")
         if not chosen:
             raise Refusal("Выделите папку заказа и нажмите F8 (Shift+F8 — только показать подсчёт). Можно выделить сразу "
                           "несколько.")
         roots, disk = self.app.config.ctp_crm.roots, p.disk()
-        looks = [ctp_plates.look(path, roots, disk, p.is_folder, p.network_path) for path in chosen]
+        looks = [ctp_plates.look(path, roots, disk, p.is_folder, p.network_path, bool(new_files)) for path in chosen]
         if show:
             self.show_window("\n\n".join(seen.explain() for seen in looks), title=f"{PLATES} — как посчитано")
             return
-        problems, doubtful, done, renamed = [], [], [], []
+        problems, new, unclear, done, renamed = [], [], [], [], []
         for seen in looks:
             if seen.problem:
                 problems.append(seen.problem)
+            elif seen.found.fresh and new_files is None:
+                new.append(seen)
             elif seen.signed:
                 done.append(f"«{seen.name}» — уже подписана.")
             elif seen.found.unknown and not anyway:
-                problems.append(f"{seen.question()}\nВсё равно подписать папку?")
-                doubtful.append(seen.path)
+                unclear.append(seen)
             else:
                 try:
                     renamed.append(ctp_plates.sign(seen, p.files()))
@@ -152,13 +155,20 @@ class CrmKeys:
                 if p.renamed:
                     p.renamed(seen.path, renamed[-1])
                 done.append(f"«{seen.new_name}»  {seen.found.sum()}".rstrip())
+        problems += [seen.new_files() for seen in new] or [seen.question() for seen in unclear]
         if problems:
             log.info("plates: %s", " / ".join(problems).replace("\n", " "))
             if done:
                 problems.append("Готово:\n" + "\n".join(done))
+            asked = [seen.path for seen in new + unclear]        # (the unclear ones get their own question after this one)
+
+            def answer(**answers) -> Callable[[], None]:
+                return lambda: self.in_background(lambda: self._one_at_a_time(
+                    lambda: self._count(asked, hwnd, p, **answers), counting=True))
+
             self.show_window("\n\n".join(problems), title=PLATES, error=True, actions=[
-                ("Всё равно подписать", lambda: self.in_background(lambda: self._one_at_a_time(
-                    lambda: self._count(doubtful, hwnd, p, anyway=True), counting=True)))] if doubtful else ())
+                ("Новые — посчитать", answer(new_files=True)), ("Не считать их", answer(new_files=False))] if new else [
+                ("Всё равно подписать", answer(new_files=new_files, anyway=True))] if unclear else ())
         else:
             self.show_tip("\n".join(done))
         if len(chosen) == len(renamed) == 1:

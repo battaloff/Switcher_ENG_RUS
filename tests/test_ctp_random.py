@@ -25,7 +25,15 @@ from test_ctp_enter import FakeForm
 from test_ctp_number import FakeCounter, FakeFiles
 from test_ctp_reader import FakeCrm
 
-from switcher import ctp, ctp_again, ctp_enter, ctp_number, ctp_reader, ctp_run
+from switcher import (
+    ctp,
+    ctp_again,
+    ctp_enter,
+    ctp_number,
+    ctp_plates,
+    ctp_reader,
+    ctp_run,
+)
 from switcher.ctp import Refusal
 from switcher.ctp_enter import FIX, SURE, Changed, Choice, Journal, NotMoved, Same
 from switcher.ctp_reader import Reader
@@ -109,9 +117,11 @@ class Week:
         return ctp_again._day_of(unit.path)
 
     def put(self, unit, parent, files, client, burning, number):
-        """The folder of the unit is now in ``parent`` with these files; False: such a folder is there."""
-        name = (f"{client.upper()}{' + обжиг' if burning else ''}{f'   (id_{number})' if number else ''}     "
-                f"{sum(map(ctp.plates_of, files))} pl")
+        """The folder of the unit is now in ``parent`` with these files, counted by F8 (the operator knows which files
+        are new); False: such a folder is there."""
+        found = ctp_plates.count(ROOT, FakeDisk({"PDF": dict.fromkeys(files)}), new_files=True)
+        name = ctp_plates.signed(f"{client.upper()}{' + обжиг' if burning else ''}{f'   (id_{number})' if number else ''}",
+                                 found.plates)
         node = self.disk.tree
         for part in parent[len(ROOT) + 1:].split("\\"):
             node = node.setdefault(part, {})
