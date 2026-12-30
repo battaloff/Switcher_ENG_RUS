@@ -42,6 +42,7 @@ SETTINGS = 'language = "ru-RU"\nauto_update = false\nshow_whats_new = false\nqui
 SHIFT, CONTROL, ALT, ENTER, ESCAPE, UP_ARROW = 0x10, 0x11, 0x12, 0x0D, 0x1B, 0x26
 EN_LAYOUT, RU_LAYOUT = "00000409", "00000419"
 ORDER, OTHER, SHARED, NAME = "AKVAREL тест     4 pl", "ZEBRA     2 pl", "GEPARD     3 pl", "макет.pdf"
+FIRST = "1.pdf"                                                  # … of the list
 log = logging.getLogger("check")
 lines: list[str] = []
 failed: list[str] = []
@@ -451,8 +452,8 @@ class Check:
         script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
-                     self.a_new_folder, self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs,
-                     self.without_the_count, self.windows_own):
+                     self.a_new_folder, self.a_folder_not_named_yet, self.another_size, self.a_question, self.a_browser,
+                     self.other_windows, self.hangs, self.without_the_count, self.windows_own):
             try:
                 part()
             except Exception as exc:
@@ -597,6 +598,24 @@ class Check:
         check(got == rf"OK {self.other}\{NAME}", f"… and the file's own was left alone: {got!r}")
         say(f"     said: {self.said}")
 
+    def a_folder_not_named_yet(self) -> None:
+        """«Новая папка», and at once another button: the box for the new folder's name has the keyboard."""
+        folder = self.home / "named" / OTHER
+        folder.mkdir(parents=True)
+        (folder / "ГОТОВ").mkdir()
+        dialog = self.ask("save", folder)
+        self.panel_is_on(dialog)
+        self.press(len(self.places) - 1)
+        until(lambda: len(list(folder.iterdir())) > 1, 5)
+        time.sleep(0.7)
+        before = {f.name for f in folder.iterdir()}
+        self.press(1)
+        there = {f.name for f in folder.iterdir()}
+        check(self.clipboard() == f"{OTHER} PANCH" and self.title(dialog) == "PDF", f"a folder is being named, and «PANCH» works: {self.clipboard()!r}")
+        check(len(before) == 2 and there == before | {"PDF"}, f"… no folder got another name: {sorted(there)}")
+        self.unharmed(dialog, "… and")
+        check(self.seen(dialog).name == NAME, f"… the name stays: {self.seen(dialog).name!r}")
+
     def resized(self, dialog: int, width: int) -> None:
         self.user.user32.SetWindowPos(dialog, None, 10, 60, width, 640, 0x0004)
         time.sleep(1.5)
@@ -637,7 +656,8 @@ class Check:
     def a_question(self) -> None:
         """«… уже есть. Заменить?»: a button of the panel must not answer it."""
         (self.order / "PDF").mkdir(exist_ok=True)
-        (self.order / "PDF" / NAME).write_text("the client's", encoding="utf-8")
+        for name in (FIRST, NAME):
+            (self.order / "PDF" / name).write_text("the client's", encoding="utf-8")
         dialog = self.ask("save", self.order / "PDF")
         self.panel_is_on(dialog)
         got = self.save(dialog)
@@ -654,9 +674,24 @@ class Check:
         self.unharmed(dialog, "… and answered with a no")
         self.press(0)
         check(self.clipboard() == ORDER, f"… then the buttons work again: {self.clipboard()!r}")
-        there = [f.name for f in (self.order / "PDF").iterdir()]
-        check((self.order / "PDF" / NAME).read_text(encoding="utf-8") == "the client's" and there == [NAME], f"… nothing is changed: {there}")
-        (self.order / "PDF" / NAME).unlink()
+        self.click_in_the_list(dialog)                           # (names of files selected there go to the name box from then on)
+        names = []
+        for wait in (0.05, 0.1, 0.2, 0.3, 0.4):                  # Esc while a button is at work: the name box has the keyboard again
+            seen = self.seen(dialog)
+            for left, top, right, bottom in (seen.name_box, seen.save):
+                self.user.click((left + right) // 2, (top + bottom) // 2)
+            time.sleep(0.4)
+            self.user.key("1", CONTROL, SHIFT)
+            time.sleep(wait)
+            self.user.key(ESCAPE)
+            self.idle()
+            names.append(self.seen(dialog).name)
+        check(set(names) == {NAME}, f"… answered with a no while a button is at work, the name stays: {names}")
+        self.unharmed(dialog, "… and")
+        there = {f.name: f.read_text(encoding="utf-8") for f in (self.order / "PDF").iterdir()}
+        check(there == {FIRST: "the client's", NAME: "the client's"}, f"… nothing is changed: {there}")
+        for name in (FIRST, NAME):
+            (self.order / "PDF" / name).unlink()
 
     def a_browser(self) -> None:
         """A page saved from Edge: a program that knows nothing of this check, with a file type of its own."""
