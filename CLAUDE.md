@@ -40,7 +40,7 @@ Windows-only end-to-end checks run on CI: `tools/windows_smoke.py` (real typing 
 Save As, snippets, AutoHotkey, recovery after lock/sleep), `tools/windows_mouse_check.py` (a real mouse on the
 «Сохранить как» panel and a window like F9's; `--library` shows the fault it is for), `tools/windows_list_check.py`
 (names typed into the lists of Explorer and an Open dialog; names given after F2 and a web form, with Tab; F8 in Explorer
-on a disk, a share and a mapped drive), `tools/windows_update_smoke.py`,
+on a disk, a share and a mapped drive; the list of Ctrl+Shift+F9 in front of Explorer, with a made-up CRM), `tools/windows_update_smoke.py`,
 `packaging/windows/check_install.ps1`; build with `python packaging/windows/build.py`.
 
 ## Releasing (automatic)
@@ -179,7 +179,8 @@ under Wine), and they differ only where the docstring of `ctp_plates.py` says so
 it has the share's address and a client's name in it. F9 must agree with what F8 signs, or the operator is sent from one key
 to the other for good: `ctp.read_order` says which file F8 counts otherwise. F9 pressed right after F8 waits for it.
 
-**«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer or RustyFiles (`ctp_ui.CrmKeys`, on a thread of its own):
+**«Внести в CRM».** F9 / Shift+F9 on an order folder in Explorer or RustyFiles (`ctp_ui.CrmKeys`, on a thread of its own;
+F8, F9 and the folders of a list take turns in `ctp_line.Line`):
 `ctp.read_order` (the folder's rules, pure), `ctp_number` (F7's counter and renaming), `ctp_reader` (the CRM's
 MySQL, SELECT only), `ctp_run` (the plan, Shift+F9's text), `ctp_crm` (the CRM's own forms over HTTP: add a row,
 change a row's quantity, product and names on «Изменить услугу»), `ctp_enter.enter` (one press, the journal in the
@@ -189,6 +190,15 @@ the CRM is asked rather than the journal, and a doubt is a window that says what
 copied along with a folder) — never decide by the number alone: a row is changed only if every other folder of the
 client with that number has a row of its own (`ctp_again.check`; 0.9.8 went by one file name in common and offered
 to put a copy's plates into the first order's row).
+Ctrl+Shift+F9 (`ctp_batch`, pure; `ctp_batch_ui`, its window): several folders from a list. They are only read first; «Внести»
+enters exactly the plan that was shown (`ctp_enter.enter(shown=…)`), «Чей это заказ?» is asked before the first one, and a
+folder F9 has any other question about is left to F9 (`ALONE`) — a list never answers for the operator.
+Why F9 was slow up to 0.9.14: the check of the CRM's form loaded its heaviest page ten times at the first press of a day,
+every press listed all the days of the month, half a year of rows was read every ten minutes. Now `CrmKeys.keep_ready` does
+before the press what can be done once; on the copy a press takes 0.6–1.2 s, the first of a day 1.6 (0.8–2 and 6.3), and what
+is left is the CRM building its whole page for every row it adds, though it only answers with a redirect (the owner's to
+change). `ctp_spent` tells what a press went to («Подробнее», switcher.log): ask for that before guessing. The fuse: a full
+minute is waited for (`_may_send`), the day's limit switches F9 off.
 Facts of the CRM, from its code: every row of `service` counts; only a director deletes one, and then it is gone;
 `service.active` is 0 when the row was entered with «Отданная сумма» and is never read (a filter `active = 1`
 lost such rows and let an order in twice); operators may change a row; a change makes the CRM count the sum and
@@ -196,8 +206,8 @@ the balance, but not the stock; a POST of the login with a live session is answe
 `login` starts with an empty cookie jar. The CRM's code is in a private repository of the owner (find it with
 `list_repos`, attach it for reading, quote none of it here): run it against a made-up database with `php -S` and
 MariaDB in the container and try `ctp_crm`/`ctp_enter` on it before a release. `tests/test_ctp_random.py` plays
-random weeks of what operators do (change the folder, copy it with its number, divide it, lose answers, two PCs, a
-careless click on the first button) against the invariants above: it found what the hand-written tests had not, so
+random weeks of what operators do (change the folder, copy it with its number, divide it, lose answers, two PCs, lists of
+Ctrl+Shift+F9 while other things happen, a careless click on the first button) against the invariants above: it found what the hand-written tests had not, so
 teach it whatever new thing an operator can do and run it longer after a change (`python tests/test_ctp_random.py
 careless 1 60`, a few at once with other seeds). The live CRM, the share and the owner's data are never reachable
 from a cloud session, and no real names, addresses or paths go into this public repository.
