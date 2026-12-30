@@ -189,7 +189,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         picture("1 the switch")
         place = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(place))
-        user32.SetCursorPos(place.right - 72, place.top + 188)
+        user32.SetCursorPos(place.right - 72, place.top + 188)   # there on CI's small screen (picture 1)
         time.sleep(0.3)
         user32.mouse_event(0x0002, 0, 0, 0, 0)
         time.sleep(0.05)
@@ -270,5 +270,4 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
 if __name__ == "__main__":
     threading.excepthook = lambda what: check(False, f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), *sys.argv[3:4])
-    subprocess.run([sys.executable, str(ROOT / "tools" / "windows_list_typing.py"), sys.argv[1]], check=False)   # temporary
     sys.exit(1 if failed else 0)
