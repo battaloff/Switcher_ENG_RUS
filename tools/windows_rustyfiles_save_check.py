@@ -463,7 +463,7 @@ class Check:
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
                      self.a_new_folder, self.a_folder_not_named_yet, self.a_file_picked_in_the_list, self.in_a_hurry,
                      self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs, self.without_the_count,
-                     self.windows_own):
+                     self.windows_own, self.in_a_hurry_in_windows_own):
             try:
                 part()
             except Exception as exc:
@@ -643,17 +643,20 @@ class Check:
         got = self.save(dialog)
         check(got == rf"OK {folder}\PDF\{OTHER} PANCH{FIRST}", f"a file picked in the list (the window told {told!r}): {got!r}")
 
-    def in_a_hurry(self) -> None:
+    def in_a_hurry(self, windows_own: bool = False) -> None:
         """Ctrl+V right after the hotkey, while the button is at work still: where does the name go?"""
         import pyperclip
 
+        from switcher import savebar
+
         keybd_event, told, right = self.user.user32.keybd_event, [], f"{ORDER} PANCH{NAME}"
+        where = {"is_there": self.is_any_dialog} if windows_own else {}
         for wait in ("Ctrl held", 0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4):
-            dialog = self.ask("save", self.order)
+            dialog = self.ask("save", self.order, **where)
             self.panel_is_on(dialog)
-            self.click_in_the_list(dialog)
-            left, top, right_, bottom = self.seen(dialog).name_box
-            self.user.click((left + right_) // 2, (top + bottom) // 2)
+            if not windows_own:
+                self.click_in_the_list(dialog)
+            time.sleep(0.3)
             pyperclip.copy("старое")
             if isinstance(wait, str):
                 for code, up in ((CONTROL, 0), (SHIFT, 0), (0x32, 0), (0x32, 2), (SHIFT, 2), (0x56, 0), (0x56, 2), (CONTROL, 2)):
@@ -664,11 +667,24 @@ class Check:
                 time.sleep(wait)
                 self.user.key("V", CONTROL)
             self.idle()
-            time.sleep(0.4)
-            there = self.name_in_the_box(dialog)
-            told.append(f"{wait}: {'right' if there == right else repr(there)} in {self.title(dialog)!r}")
+            time.sleep(0.5)
+            if windows_own:
+                found = self.app.save_bar.system.folder(dialog)
+                there, folder = self.windows_name(dialog), found and savebar.plan(*found, True).name
+            else:
+                there, folder = self.name_in_the_box(dialog), self.title(dialog)
+            told.append(f"{wait}: {'right' if there == right else repr(there)} in {folder!r}")
             self.user.close(dialog)
-        say(f"     Ctrl+V after the hotkey: {'; '.join(told)}")
+        lines.clear()                                            # (an annotation has room for the answer alone)
+        say(f"     Ctrl+V after the hotkey, {'Windows' if windows_own else 'RustyFiles'}: {'; '.join(told)}")
+
+    def in_a_hurry_in_windows_own(self) -> None:
+        self.in_a_hurry(windows_own=True)
+
+    def windows_name(self, dialog: int) -> str:
+        from switcher.platform.win_savebar import Parts, get_text
+
+        return get_text(Parts(dialog).file_edit)
 
     def resized(self, dialog: int, width: int) -> None:
         self.user.user32.SetWindowPos(dialog, None, 10, 60, width, 640, 0x0004)
