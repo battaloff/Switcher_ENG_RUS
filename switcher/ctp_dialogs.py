@@ -47,7 +47,7 @@ class CompanyDialog:
 
     def __init__(self, root, plan, companies: list[str], on_answer: Callable[[Choice | None], None],
                  payment_of: Callable[[str], str | None] | None = None, call: Callable | None = None,
-                 remember_payment: bool = False):
+                 remember_payment: bool = False, ok_text: str = "Внести"):
         from .gui import ACCENT, CARD_BG, DANGER, MUTED, TEXT, _set_icon
 
         self.plan, self.companies, self.on_answer = plan, companies, on_answer
@@ -134,7 +134,7 @@ class CompanyDialog:
         buttons.pack(fill="x", padx=16, pady=(0, 14))
         ctk.CTkButton(buttons, text="Отмена", width=110, fg_color="transparent", border_width=1, text_color=TEXT,
                       command=self.cancel).pack(side="right")
-        ctk.CTkButton(buttons, text="Внести", width=130, command=self.ok).pack(side="right", padx=(0, 8))
+        ctk.CTkButton(buttons, text=ok_text, width=130, command=self.ok).pack(side="right", padx=(0, 8))
         win.after(50, lambda: (win.lift(), win.focus_force()))
 
     # -- the list ----------------------------------------------------------------------------------------
@@ -229,6 +229,12 @@ class CompanyDialog:
     def close(self) -> None:
         """Closed from outside (the press gave up waiting): the same as «Отмена»."""
         self.cancel()
+
+    def to_the_front(self) -> None:
+        if not self.answered:
+            self.win.deiconify()
+            self.win.lift()
+            self.win.focus_force()
 
     def _answer(self, choice: Choice | None) -> None:
         if self.answered:

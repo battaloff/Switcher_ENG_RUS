@@ -6,7 +6,7 @@ PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build (github.com
 one keeps its settings beside itself.  Its switch for scripts is off at first: F9, pressed as a key, must say so and its
 button must open the switch; the switch is clicked, and from then on F9 and Shift+F9 must see the selected order folder
 (made-up names), on a network share too.  F8 counts its plates and renames it, and F9 must see it right after; several
-folders at once too.  Pictures go to OUT_DIR.  Not a step of the build: another project's
+folders at once too, and Ctrl+Shift+F9 must get all of them.  Pictures go to OUT_DIR.  Not a step of the build: another project's
 download must not hold a release up (.github/workflows/rustyfiles.yml).
 """
 
@@ -68,7 +68,7 @@ def main(program: Path, out: Path) -> None:
 
     from switcher import rustyfiles
     from switcher.config import CtpCrm
-    from switcher.ctp_run import COUNT, SHOW_COUNT
+    from switcher.ctp_run import COUNT, ENTER_MANY, SHOW_COUNT
     from switcher.ctp_ui import CrmKeys, _ThisPc
     from switcher.layouts import Keyboard
     from switcher.platform import create_backend, win_explorer, win_rustyfiles
@@ -135,23 +135,29 @@ def main(program: Path, out: Path) -> None:
     took: list[float] = []
     this_pc = _ThisPc()
 
+    def ask(hwnd: int) -> list[str] | None:
+        began = time.monotonic()
+        try:
+            return this_pc.selected(hwnd)
+        finally:
+            took.append(time.monotonic() - began)
+
     def press(action: str, hwnd: int) -> None:
         if action in (COUNT, SHOW_COUNT):
             crm.press(action, hwnd)
-        else:
-            crm._one_at_a_time(lambda: look(action, hwnd))       # as F9's own press: right after F8 it waits
-
-    def look(action: str, hwnd: int) -> None:
-        began = time.monotonic()
-        try:
-            what: object = this_pc.selected(hwnd)
+            return
+        turn = crm.line.join()
+        try:                                                     # as F9's own press: right after F8 it waits
+            what: object = crm.line.selected(turn, lambda: ask(hwnd))
         except rustyfiles.SwitchedOff as off:
             what = off
-        took.append(time.monotonic() - began)
+        finally:
+            crm.line.leave(turn)
         pressed.append((action, what))
 
     backend = create_backend(Keyboard("pc"))
     backend.explorer_keys = {(frozenset(), F9): "enter", (frozenset({"shift"}), F9): "show",
+                             (frozenset({"ctrl", "shift"}), F9): ENTER_MANY,
                              (frozenset(), F8): COUNT, (frozenset({"shift"}), F8): SHOW_COUNT}
     backend.explorer_press = press
     share, said = f"orders{os.getpid()}", []
@@ -162,13 +168,13 @@ def main(program: Path, out: Path) -> None:
     backend.start(lambda _event: None)
     time.sleep(1)
 
-    def f9(shift: bool = False):
+    def f9(*held: int):
         pressed.clear()
-        if shift:
-            user32.keybd_event(SHIFT, 0, 0, 0)
+        for modifier in held:
+            user32.keybd_event(modifier, 0, 0, 0)
         key(F9)
-        if shift:
-            user32.keybd_event(SHIFT, 0, KEYUP, 0)
+        for modifier in reversed(held):
+            user32.keybd_event(modifier, 0, KEYUP, 0)
         return pressed[0] if until(lambda: pressed, 8) else (None, "nothing heard")
 
     try:
@@ -192,8 +198,9 @@ def main(program: Path, out: Path) -> None:
         picture("2 the switch is on")
 
         in_front(show(akvarel))
-        for shift, action in ((False, "enter"), (True, "show")):
-            check(f9(shift) == (action, [str(akvarel)]), f"{'Shift+' if shift else ''}F9 sees the selected folder")
+        for name, held, action in (("F9", (), "enter"), ("Shift+F9", (SHIFT,), "show"),
+                                   ("Ctrl+Shift+F9", (CONTROL, SHIFT), ENTER_MANY)):
+            check(f9(*held) == (action, [str(akvarel)]), f"{name} sees the selected folder")
         key(UP, EXTENDED)
         time.sleep(1)
         check(f9()[1] == [str(acme)], "F9 sees the other folder")
@@ -251,6 +258,14 @@ def main(program: Path, out: Path) -> None:
         until(lambda: all(order.is_dir() for order in both), 5)
         check(all(order.is_dir() for order in both), f"F8 signs all the selected folders: "
               f"{sorted(entry.name for entry in day.iterdir())}; {said[-1:]}")
+        time.sleep(1.5)
+        user32.keybd_event(CONTROL, 0, 0, 0)
+        key(ord("A"))
+        user32.keybd_event(CONTROL, 0, KEYUP, 0)
+        time.sleep(0.5)
+        action, many = f9(CONTROL, SHIFT)
+        check(action == ENTER_MANY and isinstance(many, list) and sorted(many) == sorted(map(str, both)),
+              f"Ctrl+Shift+F9 gets all of them: {names(many)}")
         renamed = both[1]
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)

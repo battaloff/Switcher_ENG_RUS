@@ -361,7 +361,8 @@ def test_the_keys_work_only_once_a_main_folder_is_set():
     assert explorer_keys(CtpCrm()) == {}
     assert explorer_keys(settings()) == {(frozenset({"shift"}), 0x78): "show", **f8}     # F9 itself stays Explorer's
     assert explorer_keys(settings(enabled=True)) == {(frozenset({"shift"}), 0x78): "show",
-                                                     (frozenset(), 0x78): "enter", **f8}
+                                                     (frozenset(), 0x78): "enter",
+                                                     (frozenset({"ctrl", "shift"}), 0x78): "enter-many", **f8}
     assert explorer_keys(settings(count_plates=False)) == {(frozenset({"shift"}), 0x78): "show"}
     assert explorer_keys(settings(enabled=True, hotkey="<f8>"))[(frozenset(), 0x77)] == "enter"     # the user's choice
 

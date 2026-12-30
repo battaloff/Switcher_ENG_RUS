@@ -215,6 +215,15 @@ def split(path: str) -> tuple[str, str]:
 class Refusal(Exception):
     """Why the folder is not entered — shown to the operator as it is.  Nothing was changed."""
 
+    everyone = False              # it is about this folder: the next one may be entered
+
+
+class Trouble(Refusal):
+    """Not the folder's fault: the network, the share, the counter of numbers, the CRM.  The next one would get the same
+    answer, so folders that wait for their turn are not tried."""
+
+    everyone = True
+
 
 @dataclass
 class Location:

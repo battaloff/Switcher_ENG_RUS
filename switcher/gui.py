@@ -232,6 +232,25 @@ def apply_theme() -> None:
     theme["CTkScrollbar"].update(button_color=["#C4C4C4", "#4D4D4D"], button_hover_color=["#A8A8A8", "#636363"])
 
 
+def style_tables(window) -> None:
+    """The lists with columns (ttk) in CustomTkinter's colours, light or dark."""
+    dark = ctk.get_appearance_mode() == "Dark"
+    pick = (lambda pair: pair[1]) if dark else (lambda pair: pair[0])
+    family = ctk.ThemeManager.theme["CTkFont"]["family"]
+    scale = ctk.ScalingTracker.get_widget_scaling(window)
+    style = ttk.Style(window)
+    if style.theme_use() != "clam":
+        style.theme_use("clam")  # the built-in theme whose headings can be recoloured
+    style.layout("Switcher.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+    style.configure("Switcher.Treeview", background=pick(CARD_BG), fieldbackground=pick(CARD_BG),
+                    foreground=pick(TEXT), rowheight=int(30 * scale), borderwidth=0, font=(family, 10))
+    style.map("Switcher.Treeview", background=[("selected", pick(SELECTED))],
+              foreground=[("selected", pick(TEXT))])
+    style.configure("Switcher.Treeview.Heading", background=pick(CARD_BG), foreground=pick(MUTED), relief="flat",
+                    borderwidth=0, font=(family, 10, "bold"), padding=(4, 6))
+    style.map("Switcher.Treeview.Heading", background=[("active", pick(NEUTRAL_HOVER))])
+
+
 def make_root() -> tk.Tk:
     apply_theme()
     root = ctk.CTk()
@@ -1947,19 +1966,7 @@ class SettingsWindow(ctk.CTkToplevel):
         pick = (lambda pair: pair[1]) if dark else (lambda pair: pair[0])
         for line in self._separators:
             line.configure(background=pick(CARD_BORDER))
-        family = ctk.ThemeManager.theme["CTkFont"]["family"]
-        scale = ctk.ScalingTracker.get_widget_scaling(self)
-        style = ttk.Style(self)
-        if style.theme_use() != "clam":
-            style.theme_use("clam")  # the built-in theme whose headings can be recoloured
-        style.layout("Switcher.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        style.configure("Switcher.Treeview", background=pick(CARD_BG), fieldbackground=pick(CARD_BG),
-                        foreground=pick(TEXT), rowheight=int(30 * scale), borderwidth=0, font=(family, 10))
-        style.map("Switcher.Treeview", background=[("selected", pick(SELECTED))],
-                  foreground=[("selected", pick(TEXT))])
-        style.configure("Switcher.Treeview.Heading", background=pick(CARD_BG), foreground=pick(MUTED), relief="flat",
-                        borderwidth=0, font=(family, 10, "bold"), padding=(4, 6))
-        style.map("Switcher.Treeview.Heading", background=[("active", pick(NEUTRAL_HOVER))])
+        style_tables(self)
 
     # -- helpers -------------------------------------------------------------
 

@@ -22,10 +22,20 @@ NO_NUMBER = "NNNNN"           # in names shown before the counter gives the numb
 
 
 COUNT, SHOW_COUNT = "count", "show-count"       # F8 and Shift+F8 (ctp_plates.py)
+ENTER_MANY = "enter-many"                       # Ctrl+Shift+F9 (ctp_batch.py)
+
+
+class InCrm(Refusal):
+    """The CRM has everything of the folder already."""
+
+
+class Several(Refusal):
+    """F9 is for one folder; the list of ctp_batch is for more."""
 
 
 def explorer_keys(settings) -> dict:
-    """(modifiers, key code) → "show" / "enter" / COUNT / SHOW_COUNT; nothing until a main CtP folder is set."""
+    """(modifiers, key code) → "show" / "enter" / ENTER_MANY / COUNT / SHOW_COUNT; nothing until a main CtP folder is
+    set."""
     if not settings.roots:
         return {}
     keys = {}
@@ -37,6 +47,7 @@ def explorer_keys(settings) -> dict:
     enter = hotkey_vk(settings.hotkey) if settings.enabled else None
     if enter and enter not in keys:
         keys[enter] = "enter"
+        keys.setdefault((enter[0] | {"ctrl", "shift"}, enter[1]), ENTER_MANY)
     if settings.count_plates:
         for spec, action in ((settings.count_hotkey, COUNT), (settings.show_count_hotkey, SHOW_COUNT)):
             key = hotkey_vk(spec)
@@ -52,7 +63,7 @@ def pick(paths: list[str] | None, is_folder: Callable[[str], bool], network_path
     if not paths:
         raise Refusal("Ничего не выделено. Выделите одну папку заказа.")
     if len(paths) > 1:
-        raise Refusal("Выделите одну папку заказа (сейчас выделено несколько).")
+        raise Several(f"Выделите одну папку заказа (сейчас выделено {len(paths)}).")
     path = paths[0]
     if not path or not is_folder(path):
         raise Refusal("Выделенное — не папка, или её здесь уже нет: тогда обновите список (F5). Выделите папку заказа.")
@@ -161,7 +172,7 @@ def consult(p: Plan, reader: CrmReader, today: datetime.date, check: ctp_again.C
         done = [r for r in p.rows if r.entered]
         there = "\n".join(f"  {r.what}: {r.entered.short()}" for r in done)
         if done and len(done) == len(p.rows):
-            raise Refusal(f"Уже в CRM — второй раз не вношу:\n{there}\n{ctp_again.a_copy(order)}")
+            raise InCrm(f"Уже в CRM — второй раз не вношу:\n{there}\n{ctp_again.a_copy(order)}")
         if check and {r.entered.id for r in done} - {r.id for r in own}:
             # from before this folder's day (the comparison doesn't look so far back): the plates of a repeat order
             # were taken for entered, and only its burning went into the CRM
@@ -179,7 +190,7 @@ def consult(p: Plan, reader: CrmReader, today: datetime.date, check: ctp_again.C
             raise Refusal(f"В настройках Switcher заказчик «{order.client}» → «{p.company}», а в CRM такого "
                           "предприятия нет. Поправьте таблицу «заказчик → предприятие».")
     elif order.client:
-        guess = reader.history(today).company(order.client)
+        guess = reader.whose(order.client, today)
         if guess.company:
             p.company, p.company_from = guess.company, guess.why()
         else:
@@ -196,10 +207,13 @@ def consult(p: Plan, reader: CrmReader, today: datetime.date, check: ctp_again.C
     p.crm_read = True
 
 
+def key_name(settings: CtpCrm) -> str:
+    return settings.hotkey.strip().strip("<>").upper() or "F9"
+
+
 def key_off_note(settings: CtpCrm) -> str:
     """Shift+F9 while entering is off says so first: an operator pressed F9 after it and nothing happened."""
-    key = settings.hotkey.strip().strip("<>").upper() or "F9"
-    return (f"{key} сейчас выключена и ничего не внесёт. Чтобы вносила, включите «Вносить по клавише» "
+    return (f"{key_name(settings)} сейчас выключена и ничего не внесёт. Чтобы вносила, включите «Вносить по клавише» "
             "в настройках Switcher (страница «Внести в CRM») и сохраните.")
 
 

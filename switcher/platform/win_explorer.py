@@ -233,9 +233,10 @@ def _find_tab(hwnd: int, work: Callable[[int], object]) -> object:
 
 
 def selected(hwnd: int) -> list[str] | None:
-    """Paths selected on the tab in front of the Explorer window ``hwnd``; None if it is not found."""
+    """Paths selected on the tab in front of the Explorer window ``hwnd``, in the order they are seen there; None if it
+    is not found."""
     return _on_tab(hwnd, lambda browser: _on_view(
-        browser, lambda view: _items(view, SVGIO_SELECTION, SIGDN_FILESYSPATH), []))
+        browser, lambda view: _items(view, SVGIO_SELECTION | SVGIO_FLAG_VIEWORDER, SIGDN_FILESYSPATH), []))
 
 
 def select_again(hwnd: int, path: str) -> bool:

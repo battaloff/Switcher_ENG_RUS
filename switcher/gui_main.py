@@ -236,13 +236,18 @@ def selftest(report: str | None = None) -> int:
         from . import (  # noqa: F401  (imported on demand)
             ctp,
             ctp_again,
+            ctp_batch,
+            ctp_batch_ui,
             ctp_crm,
             ctp_dialogs,
             ctp_enter,
+            ctp_line,
             ctp_number,
+            ctp_plates,
             ctp_reader,
             ctp_run,
             ctp_settings,
+            ctp_spent,
             ctp_ui,
         )
         from .platform import win_explorer, win_lists, win_rustyfiles

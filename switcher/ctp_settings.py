@@ -76,7 +76,8 @@ class CrmPage:
         self.page = window._page("Внести в CRM", "F9 на папке заказа в Проводнике или RustyFiles: номер, как у F7, "
                                                  "строка в CRM и перенос в «ГОТОВ». На папке из «ГОТОВ» или «НА МАШИНАХ» "
                                                  "F9 сверяет её с CRM и исправляет строку. Shift+F9 — только показать, что будет, "
-                                                 "ничего не меняя.", scroll=False)
+                                                 "ничего не меняя. Ctrl+Shift+F9 — внести списком все выделенные папки.",
+                                 scroll=False)
         fonts = window.fonts
         self.var_view = tk.StringVar(value=VIEWS[0])
         ctk.CTkSegmentedButton(self.page, values=list(VIEWS), variable=self.var_view, font=fonts["body"],
@@ -92,7 +93,8 @@ class CrmPage:
                            "Выключено — F9 ничего не вносит и остаётся обычной клавишей, а Shift+F9 показывает, что "
                            "будет. Клавиши работают только в окне Проводника или RustyFiles и когда задана основная "
                            "папка CtP")
-        row = window._row(card, "Клавиша", "С Shift — показать, что будет")
+        row = window._row(card, "Клавиша", "С Shift — показать, что будет. С Ctrl+Shift — внести сразу все выделенные "
+                                           "папки: сначала покажет список, что и на какое предприятие")
         self.var_key = tk.StringVar(value=key_of(c.hotkey))
         ctk.CTkOptionMenu(row, values=KEYS, variable=self.var_key, width=110, font=fonts["body"]).pack(side="right")
 
@@ -197,9 +199,10 @@ class CrmPage:
         from .gui import DANGER
 
         card = window._card(page, "Предохранитель")
-        ctk.CTkLabel(card, text=f"За одно нажатие F9 вносит не больше {ROWS_A_PRESS} строк (пластины и обжиг) — "
-                                "всегда. Если с этого компьютера за минуту или за день уйдёт больше строк, чем "
-                                "здесь, F9 ничего не внесёт и выключится сама.",
+        ctk.CTkLabel(card, text=f"На одну папку F9 вносит не больше {ROWS_A_PRESS} строк (пластины и обжиг) — всегда. "
+                                "Когда с этого компьютера за минуту ушло столько строк, сколько здесь, остальные "
+                                "папки ждут следующую минуту. А когда столько ушло за день, F9 ничего не внесёт и "
+                                "выключится сама.",
                      font=fonts["small"], text_color=window_muted(), anchor="w", justify="left",
                      wraplength=560).pack(fill="x", padx=16, pady=(10, 4))
         self.limits = {}

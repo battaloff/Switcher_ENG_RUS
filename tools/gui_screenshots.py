@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = ["main", "keys", "snippets", "savebar", "crm", "docker", "ahk", "ahk_keys", "ai", "rules", "stats", "updates",
-         "editor"]
+         "editor", "crm_list"]
 SAMPLE_SCRIPT = """#Requires AutoHotkey v2.0
 #SingleInstance Force
 
@@ -36,6 +36,27 @@ SAMPLE_SCRIPT = """#Requires AutoHotkey v2.0
 /* Caps Lock — переключить раскладку */
 CapsLock::Send "{Alt down}{Shift}{Alt up}"
 """
+
+
+def crm_list(root):
+    """The list of Ctrl+Shift+F9 over made-up folders and a made-up CRM."""
+    import types
+
+    from test_ctp_batch import BETA, Many, pdfs
+
+    from switcher.ctp_batch_ui import BatchWindow
+
+    s = Many({BETA: pdfs("1030-790_4_acme panch_lid.pdf"),
+              "нет подписи": pdfs("1030-790_4_acme panch_a.pdf"),
+              "DELTA     12 pl": pdfs("1030-790_12_delta_box.pdf"),
+              "IN CRM   (id_00042)     4 pl": pdfs("1030-790_4_acme panch_c (id_00042_01).pdf"),
+              "CHANGED   (id_00043)     8 pl": pdfs("1030-790_8_acme panch_d (id_00043_01).pdf")})
+    for name, number in (("c", 42), ("d", 43)):
+        s.w.db.add("ACME LLC", f"1030-790_4_acme panch_{name} (id_000{number}_01).pdf", date="2026.12.05", quantity=4)
+    ui, made = types.SimpleNamespace(root=root, call=lambda fn: fn()), []
+    s.keys.list_window = lambda batch, go: made.append(BatchWindow(ui, batch, go)) or made[0]
+    s.press("enter-many")
+    return made[0].win
 
 
 def shoot(mode: str, out: Path) -> None:
@@ -124,6 +145,11 @@ def shoot(mode: str, out: Path) -> None:
             editor = ui.open_script(next(iter(scripts)))
             editor.geometry("+0+0")
             shown["window"] = editor
+            root.after(1200, lambda: step(i + 1))
+            return
+        if PAGES[i] == "crm_list":
+            shown["window"] = crm_list(root)
+            shown["window"].geometry("+0+0")
             root.after(1200, lambda: step(i + 1))
             return
         window.show(PAGES[i])

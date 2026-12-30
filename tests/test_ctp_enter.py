@@ -91,7 +91,7 @@ class World:
         parent, name = path.rsplit("\\", 1)
         self.disk._node(parent)[name] = {}
 
-    def press(self, folder=FOLDER, answer=None):
+    def press(self, folder=FOLDER, answer=None, **kw):
         def ask(plan, companies):
             self.asked.append((plan.order.client, companies))
             self.asked_plan = plan
@@ -100,7 +100,7 @@ class World:
 
         return enter(f"{DAY_PATH}\\{folder}", self.settings, self.disk, self.files, self.reader, self.form,
                      self.journal, today=DAY, ask=ask, counter=self.counter, make_dir=self.make_dir,
-                     sleep=lambda s: None, now=lambda: self.clock)
+                     sleep=lambda s: None, now=lambda: self.clock, **kw)
 
     def sent_before(self, count, ago=datetime.timedelta(seconds=30)):
         """``count`` rows this PC sent to the CRM ``ago`` (as the journal counts them)."""
@@ -316,11 +316,33 @@ def test_the_fuse_a_minute():
     assert not w.settings.enabled                                    # F9 is off until switched on by hand
     assert w.counter.written == [] and FOLDER in w.day and w.form.posts == []
     assert [why for _, why in w.journal.fuses()] == [
-        "за последнюю минуту с этого компьютера уже 19 строк в CRM (можно 20)"]
+        "за последнюю минуту с этого компьютера уже 19 строк в CRM (можно 20 в минуту)"]
     w = World(enabled=True)
     w.sent_before(19, ago=datetime.timedelta(minutes=2))             # longer ago: the minute is free again
     w.press()
     assert w.settings.enabled
+
+
+def test_a_folder_waits_for_the_minute_instead_of_the_fuse():
+    # folders wait in a line and go in one after another: ten quick presses of F9 would have switched it off
+    w = World(enabled=True)
+    w.sent_before(19)                                                # 30 seconds ago
+    told = []
+
+    def wait(why):
+        told.append(why)
+        if why:
+            w.clock += datetime.timedelta(seconds=10)
+
+    w.press(wait=wait)
+    assert told[0] == "за последнюю минуту с этого компьютера уже 19 строк в CRM (можно 20 в минуту)"
+    assert told == [told[0]] * 4 + [""]                              # until 19 rows are more than a minute old
+    assert len(w.form.posts) == 2 and w.settings.enabled and w.journal.fuses() == []
+    w = World(enabled=True, sends_a_day=20)                          # a day's limit isn't waited for
+    w.sent_before(19)
+    with pytest.raises(ctp_enter.Fuse):
+        w.press(wait=wait)
+    assert not w.settings.enabled and len(told) == 5
 
 
 def test_the_fuse_limits_come_from_the_settings():
@@ -333,9 +355,9 @@ def test_the_fuse_limits_come_from_the_settings():
     assert w.settings.enabled
     w = World(enabled=True, sends_a_minute=5)
     w.sent_before(4)
-    with pytest.raises(ctp_enter.Fuse, match=r"уже 4 строк в CRM \(можно 5\)") as fuse:
+    with pytest.raises(ctp_enter.Fuse, match=r"уже 4 строк в CRM \(можно 5 в минуту\)") as fuse:
         w.press()
-    assert "Пределы меняются там же" in str(fuse.value) and w.form.posts == []
+    assert "Пределы меняются в настройках Switcher" in str(fuse.value) and w.form.posts == []
     w = World(enabled=True, sends_a_minute=100, sends_a_day=3)
     w.sent_before(2, ago=datetime.timedelta(hours=2))
     with pytest.raises(ctp_enter.Fuse, match=r"сегодня с этого компьютера уже 2 строк в CRM \(можно 3 в день\)"):
@@ -355,7 +377,7 @@ def test_the_fuse_limits_never_go_past_the_hard_bounds():
     assert len(w.form.posts) == 2 and w.settings.enabled
     w = World(enabled=True, sends_a_minute=100000)
     w.sent_before(99)
-    with pytest.raises(ctp_enter.Fuse, match=r"\(можно 100\)"):
+    with pytest.raises(ctp_enter.Fuse, match=r"\(можно 100 в минуту\)"):
         w.press()
 
 
@@ -396,6 +418,25 @@ def test_a_folder_entered_by_hand_is_refused_before_anything():
     with pytest.raises(Refusal, match="Уже в CRM"):
         w.press("ACME   (id_00042)     8 pl")
     assert w.form.posts == [] and w.journal.recent() == []
+
+
+def test_a_journal_of_an_older_version_goes_on():
+    # 0.9.14 had no «spent»; and it reads and writes this one after a rollback
+    db, columns = sqlite3.connect(":memory:"), [c for c in Journal.COLUMNS if c not in ("id", "spent")]
+    db.execute(f"CREATE TABLE crm_entries (id INTEGER PRIMARY KEY, {', '.join(f'{c} TEXT NOT NULL' for c in columns)})")
+    before = ["2026-12-05T14:31:00", "00042", "f", "f", "", 1, "[]", "[]", "ACME LLC", "история CRM", "П", "10",
+              '[{"what": "пластины", "product": "1030 x 790", "quantity": 8, "crm_row": 7, "summ": "100", "done": true}]',
+              "op", ""]
+    add = f"INSERT INTO crm_entries ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})"
+    db.execute(add, before)
+    for _ in range(2):                                               # (it is opened at every start)
+        journal = Journal(db)
+        old, = journal.recent()
+        assert (old.order_id, old.company, old.spent) == ("00042", "ACME LLC", "")
+        assert "Время" not in ctp_enter.entry_details(old)
+    journal.update(old, spent="1,4 с")
+    db.execute(add, before)
+    assert [e.spent for e in Journal(db).recent()] == ["", "1,4 с"]
 
 
 def test_the_journal_finds_a_folder_by_number_and_a_pdf():

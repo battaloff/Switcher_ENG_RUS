@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from . import ctp
-from .ctp import Refusal
+from .ctp import Trouble
 
 ENTERED_DAYS = 60            # «уже в CRM»: a plate row of the last 60 days with a PDF of the folder
 # The rows of a folder in ГОТОВ, by its number: from this many days before the folder's day (work for
@@ -46,6 +46,9 @@ HISTORY_DAYS = 183
 HISTORY_SHARE = 0.8
 HISTORY_MIN_ROWS = 1
 CACHE_SECONDS = 600
+IDLE_SECONDS = 120           # a connection unused for longer may be dead (the server restarted, this PC slept)
+KEEP_SECONDS = 3600          # … and an hour after the last question it is closed
+JUST_ADDED = 50              # rows are read again from this many before the last one: one with a lower number may land later
 PLATES = "1"                 # service.product_type
 PAYMENT = {1: "Н", 2: "П"}   # service.payment_type
 PAYMENT_CODE = {v: k for k, v in PAYMENT.items()}
@@ -227,25 +230,44 @@ ARCHIVED = re.compile(r"arxiv|archive|архив", re.IGNORECASE)
 class History:
     """The plate rows of half a year: on which company each client from the file names was entered."""
 
-    def __init__(self, rows: Iterable[tuple[str, str]], special: Iterable[str] = ()):
-        """``rows``: (reason, company) as typed (decoded)."""
-        special = tuple(special)
-        self.by_client: dict[tuple[str, ...], Counter[str]] = defaultdict(Counter)
-        self.rows = 0
-        skipped: dict[str, bool] = {}
-        for reason, company in rows:
-            if company not in skipped:
-                skipped[company] = not_a_client_company(company, special)
-            if skipped[company]:
-                continue
-            files = [f for f in reason_files(reason) if ctp.ID_TAG.search(f)]
-            key = client_words(ctp.client_of_file(files[0])) if files else ()
-            if key:
-                self.by_client[key][company] += 1
-                self.rows += 1
+    def __init__(self, rows: Iterable[tuple[int, str, str]] = ()):
+        """``rows``: (the row's number, reason, company), as typed (decoded)."""
+        self.last = 0                                            # the highest number of a row
+        self._company: dict[int, str] = {}                       # row → its company
+        self._client: dict[int, tuple[str, ...]] = {}            # row → its client
+        self._rows: dict[tuple[str, ...], set[int]] = defaultdict(set)       # client → its rows
+        self.put(rows)
 
-    def company(self, client: str) -> Guess:
-        seen = self.by_client.get(client_words(client), Counter())
+    def __len__(self) -> int:
+        return len(self._client)
+
+    def put(self, rows: Iterable[tuple[int, str, str]], again: Iterable[int] = ()) -> None:
+        """Rows as they are in the CRM now: new ones, and those read ``again`` (not among ``rows``: deleted)."""
+        for number in again:
+            self._forget(number)
+        for number, reason, company in rows:
+            self._forget(number)
+            self.last = max(self.last, number)
+            files = [f for f in reason_files(reason) if ctp.ID_TAG.search(f)]
+            client = client_words(ctp.client_of_file(files[0])) if files else ()
+            if client:
+                self._client[number], self._company[number] = client, company
+                self._rows[client].add(number)
+
+    def _forget(self, number: int) -> None:
+        client = self._client.pop(number, None)
+        if client:
+            self._rows[client].discard(number)
+            del self._company[number]
+
+    def rows_of(self, client: str) -> list[int]:
+        return sorted(self._rows.get(client_words(client), ()))
+
+    def company(self, client: str, special: Iterable[str] = ()) -> Guess:
+        """``special``: the settings' companies that are never proposed (not_a_client_company)."""
+        seen = Counter(self._company[number] for number in self.rows_of(client))
+        for company in [c for c in seen if not_a_client_company(c, special)]:
+            del seen[company]
         total = sum(seen.values())
         guess = Guess(client, None, total=total, seen=seen.most_common())
         if total >= HISTORY_MIN_ROWS:
@@ -268,26 +290,40 @@ ROW_SQL = ("SELECT s.id, s.date, c.name, p.product_name, s.product_capacity, s.r
            " LEFT JOIN product p ON p.id = s.product_name LEFT JOIN users u ON u.id = s.user_id")
 
 
+# «+ 0»: by the dates.  By the index of the types, which MySQL chose, it went through half of the table (0.47 s instead
+# of 0.15 on a copy with 500 000 rows)
+HISTORY_SQL = ("SELECT s.id, s.reason, c.name FROM service s JOIN company c ON c.id = s.company"
+               f" WHERE s.product_type + 0 = {PLATES} AND s.date >= %s")
+
+
 def _row(r) -> CrmRow:
     pay = int(r[6]) if str(r[6]).strip().isdigit() else 0
     return CrmRow(int(r[0]), crm_date(text(r[1])), text(r[2]), text(r[3]), text(r[4]), text(r[5]),
                   PAYMENT.get(pay, ""), text(r[7]), text(r[8]), text(r[9]), int(r[10] or 0))
 
 
-class ReadFailed(Refusal):
+class ReadFailed(Trouble):
     """The CRM's database could not be read (not set up, no network, no access)."""
 
 
 class Reader:
-    """The CRM's database, read-only.  ``connect`` (tests) returns a DB-API connection."""
+    """The CRM's database, read-only.  ``connect`` (tests) returns a DB-API connection.
+
+    One connection serves all the questions of a press and of the next ones: up to 0.9.14 each question (five to seven
+    a press) opened its own, and a MySQL server looks the PC's name up for every new connection, which takes seconds
+    in a network without such names."""
 
     def __init__(self, settings, connect: Callable | None = None, clock: Callable[[], float] = time.monotonic):
         self.settings = settings
         self._connect = connect or self._mysql
         self._clock = clock
-        self._lock = threading.Lock()
-        self._history: tuple[float, tuple, History] | None = None
-        self._companies: tuple[float, tuple, list[str]] | None = None
+        self._lock = threading.RLock()                           # the history and the companies
+        self._history: tuple[datetime.date, History] | None = None       # the day it was read
+        self._companies: tuple[float, list[str]] | None = None
+        self._talking = threading.Lock()                         # one question at a time on the connection
+        self._open = None                                        # the connection …
+        self._used = 0.0                                         # … when it last answered …
+        self._asked = 0.0                                        # … and when it was needed
 
     @property
     def where(self) -> str:
@@ -303,24 +339,57 @@ class Reader:
         return pymysql.connect(host=s.reader_host, port=int(s.reader_port or 3306), user=s.reader_user,
                                password=secrets.reveal(s.reader_password), database=s.reader_database or "ptd",
                                charset="utf8mb4", connect_timeout=5, read_timeout=30, write_timeout=30,
-                               autocommit=True)
+                               autocommit=True)          # (every question sees the rows as they are now)
 
-    def query(self, sql: str, args: tuple = ()) -> list[tuple]:
+    def query(self, sql: str, args: tuple = (), apart: bool = False) -> list[tuple]:
+        """The answer to a SELECT.  ``apart``: a long one, on a connection of its own, so that no other waits."""
         if not sql.lstrip().upper().startswith("SELECT"):
             raise ValueError("the CRM's database is only read")
         if not self.settings.reader_host.strip():
             raise ReadFailed("Чтение CRM не настроено: укажите в настройках Switcher адрес базы CRM и пароль reader.")
+        self._asked = self._clock()
         try:
-            conn = self._connect()
+            if apart:
+                with contextlib.closing(self._connect()) as conn:
+                    return self._ask(conn, sql, args)
+            with self._talking:
+                if self._open is not None and self._clock() - self._used < IDLE_SECONDS:
+                    with contextlib.suppress(Exception):         # it was dropped meanwhile: a SELECT may be asked again
+                        return self._ask(self._open, sql, args)
+                self._hang_up()
+                self._open = self._connect()
+                try:
+                    return self._ask(self._open, sql, args)
+                except Exception:
+                    self._hang_up()
+                    raise
         except Exception as exc:
             raise ReadFailed(self._failure(exc)) from exc
-        try:
-            cur = conn.cursor()
-            cur.execute(sql, args)
-            return list(cur.fetchall())
-        except Exception as exc:
-            raise ReadFailed(self._failure(exc)) from exc
-        finally:
+
+    def _ask(self, conn, sql: str, args: tuple) -> list[tuple]:
+        cur = conn.cursor()
+        cur.execute(sql, args)
+        rows = list(cur.fetchall())
+        if conn is self._open:
+            self._used = self._clock()
+        return rows
+
+    def keep(self) -> None:
+        """Now and then, while nothing is asked: the connection stays open for the next press (a new one may take
+        seconds), and one that has died is noticed here."""
+        with self._talking:
+            idle = self._clock() - self._used
+            if self._open is None or idle < IDLE_SECONDS / 2:
+                return
+            if idle < IDLE_SECONDS and self._clock() - self._asked < KEEP_SECONDS:
+                with contextlib.suppress(Exception):
+                    self._ask(self._open, "SELECT 1", ())
+                    return
+            self._hang_up()
+
+    def _hang_up(self) -> None:
+        conn, self._open = self._open, None
+        if conn is not None:
             with contextlib.suppress(Exception):
                 conn.close()
 
@@ -384,19 +453,30 @@ class Reader:
         rows = self.query(ROW_SQL + " WHERE s.id = %s", (row_id,))
         return _row(rows[0]) if rows else None
 
+    def get_ready(self, today: datetime.date) -> None:
+        """What a press would wait for, read before it: the connection, and the history once a day."""
+        self.history(today)
+        self.query("SELECT 1")
+
     def history(self, today: datetime.date) -> History:
-        """Whose each client is, from the plate rows of HISTORY_DAYS (kept CACHE_SECONDS)."""
-        special = tuple(self.settings.special_companies)
+        """The plate rows of HISTORY_DAYS (some 30 000), read once a day; ``whose`` keeps up with the changes."""
         with self._lock:
-            cached = self._history
-            if cached and cached[1] == (today, special) and self._clock() - cached[0] < CACHE_SECONDS:
-                return cached[2]
-            rows = self.query("SELECT s.reason, c.name FROM service s JOIN company c ON c.id = s.company"
-                              " WHERE s.product_type = %s AND s.date >= %s",
-                              (PLATES, since(today, HISTORY_DAYS)))
-            history = History(((text(reason), text(company)) for reason, company in rows), special)
-            self._history = (self._clock(), (today, special), history)
-            return history
+            if self._history is None or self._history[0] != today:
+                rows = self.query(HISTORY_SQL, (since(today, HISTORY_DAYS),), apart=True)
+                self._history = (today, History((int(n), text(reason), text(company)) for n, reason, company in rows))
+            return self._history[1]
+
+    def whose(self, client: str, today: datetime.date) -> Guess:
+        """Whose the client is by the history as it is at this moment: the rows added since, and the client's own ones
+        read again (an operator may have put the company right in them, a director may have deleted some)."""
+        with self._lock:
+            history = self.history(today)
+            own = history.rows_of(client)
+            these = f" OR s.id IN ({', '.join(['%s'] * len(own))})" if own else ""
+            rows = self.query(f"{HISTORY_SQL} AND (s.id > %s{these})",
+                              (since(today, HISTORY_DAYS), history.last - JUST_ADDED, *own))
+            history.put([(int(n), text(reason), text(company)) for n, reason, company in rows], again=own)
+            return history.company(client, self.settings.special_companies)
 
     def payment(self, company: str) -> str | None:
         """Н or П: as in the company's last plate row (None: it has none)."""
@@ -413,10 +493,10 @@ class Reader:
         with self._lock:
             cached = self._companies
             if cached and self._clock() - cached[0] < CACHE_SECONDS:
-                return cached[2]
+                return cached[1]
             names = sorted({text(r[0]).strip() for r in self.query("SELECT c.name FROM company c")} - {""},
                            key=str.casefold)
-            self._companies = (self._clock(), (), names)
+            self._companies = (self._clock(), names)
             return names
 
     def user_type(self, login: str) -> str | None:

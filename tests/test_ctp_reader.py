@@ -36,6 +36,7 @@ class FakeCrm:
         self.db.executemany("INSERT INTO users VALUES (?, ?)", [(1, "Operator One")])
         self.queries = []
         self.fail = None
+        self.connections = 0
 
     def company(self, name: str) -> int:
         row = self.db.execute("SELECT id FROM company WHERE name = ?", (name,)).fetchone()
@@ -53,10 +54,13 @@ class FakeCrm:
     def connect(self):
         if self.fail:
             raise self.fail
+        self.connections += 1
         crm = self
 
         class Cursor:
             def execute(self, sql, args=()):
+                if crm.fail:                       # (a connection that was open is as dead)
+                    raise crm.fail
                 crm.queries.append(sql)
                 self.cur = crm.db.execute(sql.replace("%s", "?"), args)
 
@@ -128,11 +132,15 @@ def file(client, n=1, order="00001"):
     return f"745-605_4_{client}_job (id_{order}_{n:02d}).pdf"
 
 
+def numbered(rows):
+    return [(n, reason, company) for n, (reason, company) in enumerate(rows, start=1)]
+
+
 def test_the_history_names_the_usual_company():
     rows = [(file("acme"), "ACME LLC")] * 9 + [(file("acme"), "OTHER")]
     rows += [(file("beta"), "BETA ONE")] * 3 + [(file("beta"), "BETA TWO")] * 2
     rows += [("745-605_4_gamma_job.pdf", "GAMMA")]                 # no number: not counted
-    h = History(rows)
+    h = History(numbered(rows))
     acme = h.company("Acme")
     assert (acme.company, acme.count, acme.total) == ("ACME LLC", 9, 10)
     assert "9 из 10" in acme.why()
@@ -140,15 +148,24 @@ def test_the_history_names_the_usual_company():
     assert beta.company is None and "разные предприятия (BETA ONE — 3, BETA TWO — 2)" in beta.why()
     assert h.company("gamma").company is None and "нет в истории" in h.company("gamma").why()
     assert h.company("acme nova").company is None                 # all the words, not the first one
+    assert len(h) == 15 and h.last == 16 and h.rows_of("beta") == [11, 12, 13, 14, 15]
 
 
 def test_special_redo_and_archived_companies_are_never_proposed():
-    rows = [(file("acme"), "REDO DESK")] * 5 + [(file("acme"), "ACME LLC")]
-    assert History(rows, special=["redo desk"]).company("acme").company == "ACME LLC"
-    rows = [(file("acme"), "Perevivod desk")] * 5 + [(file("acme"), "brak otdel")] * 5
+    rows = numbered([(file("acme"), "REDO DESK")] * 5 + [(file("acme"), "ACME LLC")])
+    assert History(rows).company("acme", special=["redo desk"]).company == "ACME LLC"
+    rows = numbered([(file("acme"), "Perevivod desk")] * 5 + [(file("acme"), "brak otdel")] * 5)
     assert History(rows).company("acme").company is None
-    rows = [(file("acme"), "00 ARXIV ACME")] * 5 + [(file("acme"), "ACME NEW")] * 2
+    rows = numbered([(file("acme"), "00 ARXIV ACME")] * 5 + [(file("acme"), "ACME NEW")] * 2)
     assert History(rows).company("acme").company == "ACME NEW"
+
+
+def test_the_history_keeps_up_with_changed_and_deleted_rows():
+    h = History(numbered([(file("acme"), "ACME LLC")] * 3 + [(file("beta"), "BETA ONE")]))
+    # read again: the first now says another company, the second has another client's files, the third is no more
+    h.put([(1, file("acme"), "ACME NEW"), (2, file("beta"), "ACME LLC"), (5, file("acme"), "ACME NEW")], again=[1, 2, 3])
+    assert h.company("acme").seen == [("ACME NEW", 2)] and h.rows_of("acme") == [1, 5] and h.last == 5
+    assert dict(h.company("beta").seen) == {"BETA ONE": 1, "ACME LLC": 1} and len(h) == 4
 
 
 # --- the database -----------------------------------------------------------------------------------------
@@ -175,7 +192,7 @@ def test_a_row_entered_with_a_payment_is_entered():
     r = reader_for(crm)
     assert [row.id for row in r.entered([file("acme", order="00042")], "00042", DAY)] == [1]
     assert [row.id for row in r.order_rows("00042", DAY)] == [1] and not r.order_rows("00042", DAY)[0].deleted
-    assert r.payment("ACME LLC") == "Н" and r.history(DAY).company("acme").company == "ACME LLC"
+    assert r.payment("ACME LLC") == "Н" and r.whose("acme", DAY).company == "ACME LLC"
     assert [row.id for row in r.rows_after(0, "ACME LLC")] == [1] and "строк-пластин 1" in r.check()
 
 
@@ -206,19 +223,93 @@ def test_the_payment_is_as_in_the_last_plate_row():
     assert "O'ZBEK PRINT" in r.companies()
 
 
-def test_the_history_is_read_once_in_ten_minutes():
+def test_the_history_is_read_once_a_day_and_yet_is_never_old():
     crm = FakeCrm()
     for _ in range(3):
         crm.add("ACME LLC", file("acme"))
-    now = [0.0]
+    for _ in range(100):
+        crm.add("BETA ONE", file("beta"))
+    r = reader_for(crm)
+    assert r.whose("acme", DAY).company == "ACME LLC"
+    whole = [q for q in crm.queries if "c.name FROM service" in q and "s.id" not in q.split("WHERE")[1]]
+    assert len(whole) == 1
+    crm.add("OTHER", file("acme"))                                                  # entered meanwhile …
+    crm.db.execute("UPDATE service SET company = ? WHERE id = 1", (crm.company("OTHER"),))      # … put right …
+    crm.db.execute("DELETE FROM service WHERE id = 2")                                          # … deleted
+    guess = r.whose("acme", DAY)
+    assert dict(guess.seen) == {"OTHER": 2, "ACME LLC": 1} and guess.company is None
+    crm.add("GAMMA", file("gamma"))
+    assert r.whose("gamma", DAY).company == "GAMMA"
+    assert len([q for q in crm.queries if "c.name FROM service" in q and "s.id" not in q.split("WHERE")[1]]) == 1
+    r.whose("acme", DAY + datetime.timedelta(1))                                    # another day: the whole of it again
+    assert len([q for q in crm.queries if "c.name FROM service" in q and "s.id" not in q.split("WHERE")[1]]) == 2
+
+
+def test_the_settings_companies_are_left_out_of_the_history_at_once():
+    crm = FakeCrm()
+    crm.add("REDO DESK", file("acme"))
+    r = reader_for(crm)
+    assert r.whose("acme", DAY).company == "REDO DESK"
+    r.settings.special_companies = ["REDO DESK"]
+    assert r.whose("acme", DAY).company is None
+
+
+def test_one_connection_serves_every_question():
+    # each of the five to seven questions of a press opened its own up to 0.9.14
+    crm, now = FakeCrm(), [0.0]
+    crm.add("ACME LLC", file("acme", order="00042"))
     r = reader_for(crm, clock=lambda: now[0])
-    assert r.history(DAY).company("acme").company == "ACME LLC"
-    crm.add("OTHER", file("acme"))
-    now[0] = 300
-    assert r.history(DAY).company("acme").total == 3                # from the cache
-    now[0] = 700
-    assert r.history(DAY).company("acme").total == 4
-    assert sum("c.name FROM service" in q for q in crm.queries) == 2
+    r.get_ready(DAY)
+    ready = crm.connections
+    r.whose("acme", DAY), r.payment("ACME LLC"), r.last_id(), r.company_exists("ACME LLC"), r.companies()
+    assert ready == 2 and crm.connections == 2                    # the long one was read on one of its own
+    now[0] = ctp_reader.IDLE_SECONDS + 1                          # the PC slept: that one may be dead
+    assert r.last_id() == 1 and crm.connections == 3
+
+
+def test_the_connection_is_kept_between_the_presses_but_not_for_ever():
+    crm, now = FakeCrm(), [1000.0]
+    r = reader_for(crm, clock=lambda: now[0])
+    r.keep()                                                      # nothing has been asked yet: it opens none
+    assert crm.connections == 0
+    r.last_id()
+
+    def goes_by(seconds, step=20):                                # (ctp_ui.CrmKeys.keep_ready looks every 20 seconds)
+        for _ in range(seconds // step):
+            now[0] += step
+            r.keep()
+
+    goes_by(ctp_reader.KEEP_SECONDS - 60)
+    pinged = crm.queries.count("SELECT 1")
+    assert r.last_id() == 0 and crm.connections == 1 and 40 <= pinged <= 60       # one a minute
+    goes_by(ctp_reader.KEEP_SECONDS + 200)
+    assert r._open is None                                        # nobody has needed it for an hour
+    asked = len(crm.queries)
+    goes_by(3600)
+    assert len(crm.queries) == asked and crm.connections == 1
+    assert r.last_id() == 0 and crm.connections == 2
+    crm.fail = OSError(2013, "Lost connection")
+    goes_by(200)                                                  # it has died: noticed before the next press
+    crm.fail = None
+    assert r._open is None and r.last_id() == 0
+
+
+def test_a_connection_that_was_dropped_is_opened_again():
+    crm = FakeCrm()
+    crm.add("ACME LLC", file("acme"))
+    r = reader_for(crm)
+    assert r.last_id() == 1
+
+    def dead():
+        raise ConnectionResetError("the server restarted")
+
+    r._open.cursor = dead
+    assert r.last_id() == 1 and crm.connections == 2              # a question may be asked twice: it changes nothing
+    crm.fail = OSError(2003, "Can't connect")
+    with pytest.raises(ReadFailed, match="Нет связи с базой CRM"):
+        r.last_id()
+    crm.fail = None
+    assert r.last_id() == 1 and crm.connections == 3
 
 
 def test_the_reader_only_reads():

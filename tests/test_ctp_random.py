@@ -7,7 +7,8 @@ entered for (an order divided into two folders: both).
 
 Whatever is clicked, F9 never adds a row of a kind the unit already has and never changes a row that is not this
 unit's alone.  The careful operator reads the window; the careless one presses its first button, and a second row
-is his own doing only if the window told him about the first.  Every name is made up.
+is his own doing only if the window told him about the first.  Several folders go in from the list of Ctrl+Shift+F9
+too, while the others go on with their work.  Every name is made up.
 
     python tests/test_ctp_random.py careless 1 60        # longer: the operator, the first seed, seconds
 """
@@ -28,6 +29,7 @@ from test_ctp_reader import FakeCrm
 from switcher import (
     ctp,
     ctp_again,
+    ctp_batch,
     ctp_enter,
     ctp_number,
     ctp_plates,
@@ -96,7 +98,10 @@ class Week:
         self.pcs = [Journal(sqlite3.connect(":memory:")) for _ in range(2)]
         self.units, self.scope = [], {}
         self.messy = set()             # numbers a careless click has entered twice: nothing to check there any more
-        ctp_number._month_cache.clear()
+        self.list = None               # the open list of Ctrl+Shift+F9 …
+        self.listed = 0                # … and how many folders have gone in from such lists
+        self.wrong = None
+        ctp_number._days_read.clear()
 
     # --- the share ---------------------------------------------------------------------------------------------
 
@@ -277,18 +282,21 @@ class Week:
 
     # --- F9 ----------------------------------------------------------------------------------------------------
 
-    def f9(self, unit, journal, answer=""):
+    def f9(self, path, journal, answer="", shown=None):
         self.form.script = [self.rnd.choice(["ok"] * 7 + ["landed", "lost", "refuse"]) for _ in range(2)]
 
         def renamed(old, new):
-            if unit.path == old:
-                unit.path = new
+            for unit in self.units:
+                if unit.path == old:
+                    unit.path = new
+            if self.list:
+                self.list.renamed(old, new)
 
         return ctp_enter.enter(
-            unit.path, self.settings, self.disk, self.files, self.reader, self.form, journal, today=self.day,
+            path, self.settings, self.disk, self.files, self.reader, self.form, journal, today=self.day,
             ask=lambda plan, companies: Choice(COMPANY[plan.order.client], "П"), counter=self.counter, renamed=renamed,
             make_dir=self.make_dir, sleep=lambda s: None,
-            now=lambda: datetime.datetime.combine(self.day, datetime.time(12)), answer=answer)
+            now=lambda: datetime.datetime.combine(self.day, datetime.time(12)), answer=answer, shown=shown)
 
     def order(self, unit):
         return ctp.read_order(unit.path, self.settings.roots, self.disk, today=self.day, past_days=True)
@@ -318,9 +326,13 @@ class Week:
             self.give_its_own_number(copies[0])
         return ""
 
+    def too_late(self, unit):
+        """Nobody enters a folder two weeks later."""
+        return (self.day - self.day_of(unit)).days > 12 and not self.living(unit, False) + self.living(unit, True)
+
     def press(self, unit):
-        if (self.day - self.day_of(unit)).days > 12 and not self.living(unit, False) + self.living(unit, True):
-            return                                               # nobody enters a folder two weeks later
+        if self.too_late(unit):
+            return
         journal, self.form.today = self.rnd.choice(self.pcs), self.day
         rows, before = self.rows(), {burning: self.living(unit, burning) for burning in (False, True)}
         posts, changes = len(self.form.posts), len(self.form.changes)
@@ -331,26 +343,85 @@ class Week:
         assert self.rows() == rows and len(self.form.posts) == posts
         answer, told, done = "", False, True
         try:
-            self.f9(unit, journal)
+            self.f9(unit.path, journal)
         except Changed as window:
             told, done = any(text in str(window) for text in TOLD), False
             answer = self.answer(unit, window, journal, before)
             if answer:
                 try:
-                    self.f9(unit, journal, answer)
+                    self.f9(unit.path, journal, answer)
                     done = True
                 except (Changed, Same, NotMoved, Refusal) as why:
                     self.log.append(("then:", str(why)[:90]))
         except (Same, NotMoved, Refusal) as why:
             done = False
             self.log.append(("F9:", str(why)[:90]))
-        sent, changed = self.form.posts[posts:], self.form.changes[changes:]
+        self.pressed("F9", unit, journal, rows, before, self.form.posts[posts:], self.form.changes[changes:], answer,
+                     told and answer == SURE and self.careless, done)
+
+    def pressed(self, key, unit, journal, rows, before, sent, changed, answer="", his_own_doing=False, done=True):
         for row in self.rows():
             if row not in rows:
                 self.scope[row] = {unit}
-        self.log.append(("F9", unit, f"PC{self.pcs.index(journal) + 1}", answer, "sent", sent, "changed", changed,
+        self.log.append((key, unit, f"PC{self.pcs.index(journal) + 1}", answer, "sent", sent, "changed", changed,
                          {row: (*what, self.scope[row]) for row, what in self.rows().items()}))
-        self.check(unit, rows, before, sent, changed, answer, told and answer == SURE and self.careless, done)
+        self.check(unit, rows, before, sent, changed, answer, his_own_doing, done)
+
+    # --- Ctrl+Shift+F9 -----------------------------------------------------------------------------------------
+
+    def press_many(self):
+        """Some of the folders, in one list; the shop doesn't stand still while it is open."""
+        journal, self.form.today = self.rnd.choice(self.pcs), self.day
+        chosen = [u for u in self.units if not self.too_late(u) and self.rnd.random() < .6]
+        rows, posts = self.rows(), len(self.form.posts)
+        batch = self.list = ctp_batch.Batch([unit.path for unit in chosen])
+        batch.begin()
+        batch.look(lambda path: ctp_batch.read(path, self.settings, self.disk, self.day, self.form.products(), self.reader))
+        assert self.rows() == rows and len(self.form.posts) == posts and not batch.unread
+        self.log.append(("list", [(unit, item.state) for unit, item in zip(chosen, batch.items)]))
+        for item in batch.chosen:
+            if self.rnd.random() < .1:
+                batch.toggle(item)
+        for _ in range(3):                                       # «Внести», then «Внести остальные»
+            for _ in range(self.rnd.choice([0, 0, 1, 2])):
+                self.anything(self.rnd.choice([u for u in self.units if u.live]))
+            self.form.today = self.day
+            if not batch.begin():
+                break
+            batch.enter(lambda plan: Choice(COMPANY[plan.order.client], "П"), lambda item: self.from_list(item, journal),
+                        self.settings)
+            if self.wrong:                                       # (the list takes it for a folder that did not go in)
+                raise self.wrong
+            assert batch.stage == ctp_batch.LIST
+        self.listed += len(batch.entered)
+        self.list = None
+
+    def from_list(self, item, journal):
+        try:
+            return self._from_list(item, journal)
+        except Refusal:
+            raise
+        except Exception as wrong:
+            self.wrong = wrong
+            raise
+
+    def _from_list(self, item, journal):
+        if self.rnd.random() < .1:                               # a moment before its turn
+            self.anything(self.rnd.choice([u for u in self.units if u.live]))
+        unit = next((u for u in self.units if u.path == item.path), None)
+        rows, posts, changes = self.rows(), len(self.form.posts), len(self.form.changes)
+        before = {burning: unit is not None and self.living(unit, burning) for burning in (False, True)}
+        done = False
+        try:
+            result = self.f9(item.path, journal, shown=item.plan)
+            done = True
+            return result
+        finally:
+            sent, changed = self.form.posts[posts:], self.form.changes[changes:]
+            assert not changed, "a list only adds"
+            assert unit or not sent, "entered, and there is no such folder"
+            if unit:
+                self.pressed("from the list", unit, journal, rows, before, sent, changed, done=done)
 
     def check(self, unit, rows, before, sent, changed, answer, his_own_doing, done):
         if his_own_doing and sent:
@@ -377,30 +448,39 @@ class Week:
             assert mine and sum(quantity for _, quantity in mine) == plates
             assert {product for product, _ in mine} == {PLATES[size]}
 
+    def anything(self, unit):
+        what = self.rnd.random()
+        if what < .07:
+            self.new_order()
+        elif what < .24:
+            self.edit(unit)
+        elif what < .34:
+            self.copy(unit, put_right=what >= .30)
+        elif what < .37:
+            self.divide(unit)
+        elif what < .42:
+            self.by_hand()
+        elif what < .44:                                         # the counter began again
+            self.new_order("beta" if self.client(unit) != "beta" else "acme panch", self.number(unit))
+        elif what < .49:
+            self.next_day()
+        elif what < .56 and not self.list:
+            for _ in range(self.rnd.randint(0, 3)):
+                self.new_order()
+            self.press_many()
+        else:                                                    # now and then on the folder that was left
+            self.press(self.rnd.choice(self.units) if self.careless and self.rnd.random() < .07 else unit)
+
     def run(self):
         self.new_order()
         for _ in range(self.rnd.randint(8, 26)):
-            unit, what = self.rnd.choice([u for u in self.units if u.live]), self.rnd.random()
-            if what < .07:
-                self.new_order()
-            elif what < .24:
-                self.edit(unit)
-            elif what < .34:
-                self.copy(unit, put_right=what >= .30)
-            elif what < .37:
-                self.divide(unit)
-            elif what < .42:
-                self.by_hand()
-            elif what < .44:                                     # the counter began again
-                self.new_order("beta" if self.client(unit) != "beta" else "acme panch", self.number(unit))
-            elif what < .49:
-                self.next_day()
-            else:                                                # now and then on the folder that was left
-                self.press(self.rnd.choice(self.units) if self.careless and self.rnd.random() < .07 else unit)
+            self.anything(self.rnd.choice([u for u in self.units if u.live]))
 
 
 def weeks(careless, seeds):
-    """Runs the weeks; the first that goes wrong is an AssertionError with what led to it."""
+    """Runs the weeks; the first that goes wrong is an AssertionError with what led to it.  Returns how many folders have
+    gone in from lists."""
+    listed = 0
     for seed in seeds:
         week = Week(seed, careless)
         try:
@@ -408,17 +488,19 @@ def weeks(careless, seeds):
         except Exception as wrong:
             story = "\n".join("  ".join(map(str, line)) for line in week.log[-12:])
             raise AssertionError(f"week {seed}: {type(wrong).__name__}: {wrong}\n{story}") from wrong
+        listed += week.listed
+    return listed
 
 
 @pytest.mark.parametrize("careless", [False, True])
 def test_random_weeks(careless):
-    weeks(careless, range(150))
+    assert weeks(careless, range(150)) > 50
 
 
 if __name__ == "__main__":
     how, start, seconds = sys.argv[1] == "careless", int(sys.argv[2]), float(sys.argv[3])
-    seed, end = start, time.monotonic() + seconds
+    seed, end, listed = start, time.monotonic() + seconds, 0
     while time.monotonic() < end:
-        weeks(how, [seed])
+        listed += weeks(how, [seed])
         seed += 1
-    print(f"{seed - start} weeks, nothing wrong")
+    print(f"{seed - start} weeks, {listed} folders from lists, nothing wrong")

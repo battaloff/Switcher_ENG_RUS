@@ -1,6 +1,6 @@
 """A folder's name typed in the wrong layout into a list of files (Windows): the list finds it, and never goes back.
 And a correction never goes where the word was not typed: into the next file's name or the next field of a form.
-And F8 («Подсчёт пластин») in Explorer.
+And F8 («Подсчёт пластин») and Ctrl+Shift+F9 («Внести в CRM», the list of folders) in Explorer.
 
     python tools/windows_list_check.py [RUSTYFILES.EXE]
 
@@ -9,7 +9,9 @@ and a form in Edge; with the ``current\\rustyfiles.exe`` of an unpacked portable
 box.  Up to 0.9.11 Switcher erased the letters with Backspace, which is «Назад» there; and after Tab in a rename box the
 next folder was renamed to the last word of the name before.  Every list is opened from its parent folder, so there is
 somewhere to go back to.  F8 signs an order folder (made-up names) on this disk, on a network share and on a mapped
-drive, and F9 pressed right after it must get the folder under its new name.
+drive, and F9 pressed right after it must get the folder under its new name.  Ctrl+Shift+F9 on several folders opens
+their list in front of Explorer, with the keyboard on it: Enter enters them into the tests' made-up CRM, and they are in
+«ГОТОВ» then.
 """
 
 from __future__ import annotations
@@ -18,12 +20,14 @@ import ctypes
 import json
 import logging
 import os
+import queue
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import types
+import unittest.mock
 from ctypes import wintypes
 from pathlib import Path
 
@@ -309,7 +313,7 @@ def plates(user: User, app, home: Path) -> None:
     app.config.ctp_crm.roots = [str(home / "CtP"), rf"\\localhost\{share}\CtP"]
     keys, said, f9 = CrmKeys(app, types.SimpleNamespace(call=lambda fn: None)), [], []
     keys.show_tip, keys.show_window = said.append, lambda text, **_: said.append(text)
-    keys._enter = lambda path, settings, p: f9.append(path)
+    keys._enter = lambda turn, p, answer, spent: f9.append(turn.folder)
     keys.start()
     order = home / day / one
     for where, root in (("on this disk", str(home)), ("on a network share", rf"\\localhost\{share}"),
@@ -349,6 +353,82 @@ def plates(user: User, app, home: Path) -> None:
     check(names(home / day) == wanted, f"F8 signs all the selected folders: {names(home / day)}; {said[-1:]}")
     subprocess.run(["net", "use", drive, "/delete", "/y"], capture_output=True, check=False)
     subprocess.run(["net", "share", share, "/delete", "/y"], capture_output=True, check=False)
+
+
+def many(user: User, app, home: Path) -> None:
+    """Ctrl+Shift+F9: the list comes up in front of Explorer; Enter — the folders are entered and moved, Enter — it goes."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    sys.modules.setdefault("pytest", unittest.mock.MagicMock())  # (where the tests are not run there is none)
+    from test_ctp_enter import FakeForm
+    from test_ctp_reader import FakeCrm
+
+    from switcher import ctp_batch, gui
+    from switcher.ctp_reader import Reader
+    from switcher.ctp_ui import CrmKeys
+    from switcher.platform import win_explorer
+
+    settings, day, root, calls = app.config.ctp_crm, home / "CtP" / "2026" / "ДЕКАБРЬ" / "29.12.26", gui.make_root(), queue.Queue()
+    root.withdraw()
+    orders = ["ACME one     4 pl", "ACME two     4 pl", "ACME without plates"]
+    for name in orders:
+        (day / name / "PDF").mkdir(parents=True)
+        (day / name / "PDF" / f"745-605_4_acme_{name.split()[1]}.pdf").write_bytes(b"%PDF-1.4\n")
+    (home / "counter.txt").write_text("43", encoding="utf-8")
+    settings.enabled = settings.past_days = settings.move_to_done = True
+    settings.counter, settings.roots, settings.reader_host = str(home / "counter.txt"), [str(home / "CtP")], "made up"
+    db = FakeCrm()
+    db.db.execute("INSERT INTO product (id, product_name) VALUES (3, '745 x 605 - 0.30')")
+    db.add("ACME LLC", "745-605_4_acme_old (id_00007_01).pdf", date=time.strftime("%Y.%m.%d"))
+    keys, said = CrmKeys(app, types.SimpleNamespace(root=root, call=calls.put)), []
+    keys.show_tip, keys.show_window = said.append, lambda text, **_: said.append(text)
+    keys.start()
+    keys.reader, keys.crm = Reader(settings, connect=db.connect), FakeForm(db)
+    keys.crm.check = lambda reader: None
+
+    def soon(true, seconds: float = 8):
+        """``true()`` before long; the window lives meanwhile."""
+        def look():
+            while not calls.empty():
+                calls.get()()
+            root.update()
+            return true()
+
+        return until(look, seconds, 0.02)
+
+    for _ in range(4):
+        subprocess.Popen(f'explorer.exe /select,"{day / orders[0]}"')
+        if until(lambda: win_explorer.is_explorer(user.front())
+                 and win_explorer.selected(user.front()) == [str(day / orders[0])], 10):
+            break
+    user.key(ord("A"), CONTROL)
+    explorer, layout, began = user.front(), user.layout(), time.monotonic()
+    user.key(F9, CONTROL, SHIFT)
+    soon(lambda: keys._list and keys._list.batch.stage == ctp_batch.LIST and not keys._list.batch.unread)
+    batch = keys._list.batch
+    say(f"     the list after {time.monotonic() - began:.2f} s; layout {layout}, now {user.layout()}")
+    check([(item.name, item.state) for item in batch.items] == [
+        ("ACME one 4 pl", ctp_batch.READY), ("ACME two 4 pl", ctp_batch.READY), ("ACME without plates", ctp_batch.REFUSED)],
+        f"Ctrl+Shift+F9 opens the list of the selected folders, as Explorer has them: {batch.as_text()!r}; {batch.hint!r}")
+    window = int(keys._list.win.wm_frame(), 16)
+    came = soon(lambda: user.front() == window, 3)
+    soon(lambda: False, 1)                                       # it is not covered again
+    check(came and user.front() == window, f"the list is in front, with the keyboard: {user.title()!r}")
+    check(keys.crm.posts == [] and names(day) == sorted(orders), "nothing is entered yet")
+    began = time.monotonic()
+    user.key(RETURN)
+    soon(lambda: batch.stage == ctp_batch.LIST and batch.asked_for, 20)
+    done = ["ACME one   (id_00043)     4 pl", "ACME two   (id_00044)     4 pl"]
+    check(names(day) == ["ACME without plates", "ГОТОВ"] and names(day / "ГОТОВ") == done
+          and [post[:3] for post in keys.crm.posts] == [("ACME LLC", "3", 4)] * 2
+          and (home / "counter.txt").read_text(encoding="utf-8") == "45",
+          f"Enter enters them, {time.monotonic() - began:.2f} s: {batch.as_text()!r}; {batch.hint!r}; {names(day)}; the "
+          f"CRM got {keys.crm.posts}; {said[-1:]}")
+    say("     " + " | ".join(entry.spent for entry in keys.journal().recent()))
+    user.key(RETURN)
+    soon(lambda: keys._list is None, 3)
+    soon(lambda: user.front() == explorer, 3)
+    check(keys._list is None and user.front() == explorer, f"Enter closes it, and Explorer is in front again: {user.title()!r}")
+    root.destroy()
 
 
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
@@ -447,6 +527,8 @@ def main(program: str = "") -> None:
     report("Enter in Explorer")
     plates(user, app, home)
     report("plates in Explorer")
+    many(user, app, home)
+    report("a list for the CRM")
     open_dialog(user, sent, home)
     report("an Open dialog")
     form(user, app, sent, home)

@@ -26,13 +26,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import ctp, ctp_again, ctp_number, ctp_run
-from .ctp import DONE, DONE_NAME, GROUP, Refusal, join, split
+from .ctp import DONE, DONE_NAME, GROUP, Refusal, Trouble, join, split
 from .ctp_crm import NoAnswer
 from .ctp_reader import CrmRow, ReadFailed
 from .ctp_run import Plan
 
-MOVE_TRIES = 3
-MOVE_PAUSE = 2.0
+# The folder is busy: tried again after each of these.  An antivirus or a preview reads the PDFs that have just got their
+# numbers and lets go of them in a moment; up to 0.9.14 the first pause was 2 s
+MOVE_PAUSES = (0.1, 0.2, 0.4, 0.8, 1.0, 1.5)
 
 
 # --- the journal ------------------------------------------------------------------------------------------
@@ -55,7 +56,8 @@ CREATE TABLE IF NOT EXISTS crm_entries (
     rows TEXT NOT NULL,               -- JSON: [{what, product, quantity, crm_row, summ, done, was, was_product,
                                       --         fixed, deleted}]
     login TEXT NOT NULL,              -- the CRM login it was entered as
-    moved TEXT NOT NULL DEFAULT ''    -- how moving to ГОТОВ ended
+    moved TEXT NOT NULL DEFAULT '',   -- how moving to ГОТОВ ended
+    spent TEXT NOT NULL DEFAULT ''    -- how long it took, and where the time went (ctp_spent; since 0.9.15)
 );
 CREATE INDEX IF NOT EXISTS crm_entries_order ON crm_entries(order_id);
 CREATE TABLE IF NOT EXISTS crm_log (
@@ -70,10 +72,11 @@ CREATE INDEX IF NOT EXISTS crm_log_kind_at ON crm_log(kind, at);
 
 # The fuse (the owner: «not a million rows at one go, the database must not go down»).  A press sends at
 # most ROWS_A_PRESS rows (plates and burning); this PC at most ``sends_a_minute`` a minute and
-# ``sends_a_day`` a day (the settings; 20 and 400 by default), counted by the journal — over that F9
-# switches itself off until it is switched on in the settings.  The settings can't go past the hard
-# bounds below, so a mistake in a loop still can't flood the database.  For scale: a person can't press
-# F9 more than ~10 times a minute; in November the busiest operator entered 252 rows in a day.
+# ``sends_a_day`` a day (the settings; 20 and 400 by default), counted by the journal.  When a minute is full, the
+# folder waits for the next one (since 0.9.15: folders wait in a line and are entered many at a time, and they are
+# faster than that); over a day's limit F9 switches itself off until it is switched on in the settings.  The settings
+# can't go past the hard bounds below, so a mistake in a loop still can't flood the database.  For scale: in November
+# the busiest operator entered 252 rows in a day.
 ROWS_A_PRESS = 2
 # never below ROWS_A_PRESS: with 1, a press with burning (2 rows) would trip the fuse every time
 MINUTE_LIMITS = (ROWS_A_PRESS, 100)
@@ -99,6 +102,7 @@ class Entry:
     rows: list[dict]
     login: str
     moved: str
+    spent: str = ""
 
     @property
     def entered(self) -> bool:
@@ -145,13 +149,15 @@ class Journal:
     """Switcher's own record of what F9 entered (a table of the profile's database)."""
 
     COLUMNS = ("id", "at", "order_id", "folder_before", "folder", "folder_done", "number_given", "pdfs_before",
-               "pdfs", "company", "company_from", "payment", "discount", "rows", "login", "moved")
+               "pdfs", "company", "company_from", "payment", "discount", "rows", "login", "moved", "spent")
 
     def __init__(self, db, lock=None):
         self.db = db
         self.lock = lock or threading.RLock()
         with self.lock:
             self.db.executescript(_SCHEMA)
+            if "spent" not in [column[1] for column in self.db.execute("PRAGMA table_info(crm_entries)")]:
+                self.db.execute("ALTER TABLE crm_entries ADD COLUMN spent TEXT NOT NULL DEFAULT ''")
             self.db.commit()
 
     @classmethod
@@ -270,13 +276,13 @@ def move_to_done(folder: str, day_path: str, disk: ctp.Disk, files, make_dir: Ca
         raise Refusal("Внесена, но не перенесена: в «ГОТОВ» уже есть такая папка.")
     if not exists:
         make_dir(done)
-    for attempt in range(MOVE_TRIES):
+    for pause in (*MOVE_PAUSES, None):
         try:
             files.rename(folder, target)
             return target
         except OSError:
-            if attempt < MOVE_TRIES - 1:
-                sleep(MOVE_PAUSE)
+            if pause is not None:
+                sleep(pause)
     raise Refusal("Внесена, но не перенесена: папка занята. Закройте файлы из неё и нажмите F9 ещё раз — "
                   "второй раз не внесётся, только перенесётся.")
 
@@ -318,18 +324,21 @@ class Same(Refusal):
 class Changed(Refusal):
     """A folder entered before that the CRM doesn't have as it is now: what differs and what to do.
 
-    ``buttons``: (label, answer) — F9 on the same folder once more, with the operator's answer.  ``entry``:
-    it is entered and still in the root of the day, so moving it is offered too."""
+    ``answer``: what the window's button gives (FIX, SURE; "" — there is none): F9 on the same folder once more, with
+    it.  ``entry``: it is entered and still in the root of the day, so moving it is offered too.  ``elsewhere``: the
+    text for a window that has not this button (the list of Ctrl+Shift+F9)."""
 
-    def __init__(self, text: str, buttons: list[tuple[str, str]] = (), entry: Entry | None = None):
-        super().__init__(text)
-        self.buttons, self.entry = list(buttons), entry
+    def __init__(self, check: ctp_again.Check, answer: str = "", entry: Entry | None = None):
+        super().__init__(check.text(check.button if answer else ""))
+        self.buttons = [(check.button, answer)] if answer else []
+        self.entry, self.elsewhere = entry, check.text()
 
 
 FIX, SURE = "fix", "sure"            # the answers: put the rows in the CRM right; yes, enter it
+CHOSEN = "выбор оператора"           # where a company comes from (Plan.company_from)
 
 
-class Fuse(Refusal):
+class Fuse(Trouble):
     """Too many rows from this PC: F9 switched itself off (``settings.enabled``; the caller saves it)."""
 
 
@@ -346,23 +355,47 @@ def fuse_limits(settings) -> tuple[int, int]:
     return _within(settings.sends_a_minute, MINUTE_LIMITS), _within(settings.sends_a_day, DAY_LIMITS)
 
 
-def check_fuse(settings, journal: Journal, rows: int, now: datetime.datetime) -> None:
-    """Before anything changes: may this press send ``rows`` more rows?  Fuse if not."""
+def _over(settings, journal: Journal, rows: int, now: datetime.datetime) -> tuple[str, str]:
+    """Why ``rows`` more rows would be too many: for this minute, and for this day ("" — they are not)."""
     a_minute, a_day = fuse_limits(settings)
     minute = journal.sends_since(now - datetime.timedelta(minutes=1))
     day = journal.sends_since(datetime.datetime.combine(now.date(), datetime.time()))
-    if minute + rows > a_minute:
-        why = f"за последнюю минуту с этого компьютера уже {minute} строк в CRM (можно {a_minute})"
-    elif day + rows > a_day:
-        why = f"сегодня с этого компьютера уже {day} строк в CRM (можно {a_day} в день)"
-    else:
+    return (f"за последнюю минуту с этого компьютера уже {minute} строк в CRM (можно {a_minute} в минуту)"
+            if minute + rows > a_minute else "",
+            f"сегодня с этого компьютера уже {day} строк в CRM (можно {a_day} в день)" if day + rows > a_day else "")
+
+
+LIMITS_ARE = ("Пределы меняются в настройках Switcher («Внести в CRM», «Предохранитель»): «Строк в минуту с этого "
+              "компьютера» и «Строк в день с этого компьютера».")
+
+
+def check_fuse(settings, journal: Journal, rows: int, now: datetime.datetime) -> None:
+    """Before anything changes: may this press send ``rows`` more rows?  Fuse if not."""
+    minute, day = _over(settings, journal, rows, now)
+    why = minute or day
+    if not why:
         return
     settings.enabled = False
     journal.log("fuse", now, text=why)
     raise Fuse(f"Предохранитель: {why}. Эта папка не внесена, номер не выдан.\n"
                "F9 выключена — включите её снова в настройках Switcher («Внести в CRM» → «Вносить по клавише»), "
-               "когда разберётесь, откуда столько строк. Пределы меняются там же, в «Предохранителе»: «Строк в "
-               "минуту с этого компьютера» и «Строк в день с этого компьютера».")
+               f"когда разберётесь, откуда столько строк. {LIMITS_ARE}")
+
+
+def _may_send(settings, journal: Journal, rows: int, now: Callable[[], datetime.datetime],
+              wait: Callable[[str], None] | None) -> None:
+    """Before anything changes: ``rows`` more rows may go.  This minute has had its rows — ``wait`` is called, with the
+    reason, until there is room, and with "" then; the day has — Fuse."""
+    waited = False
+    while wait:
+        minute, day = _over(settings, journal, rows, now())
+        if day or not minute:
+            break
+        waited = True
+        wait(minute)
+    if waited:
+        wait("")
+    check_fuse(settings, journal, rows, now())
 
 
 @dataclass
@@ -371,6 +404,22 @@ class Choice:
     company: str
     payment: str
     remember: bool = True
+
+
+def take_answer(plan: Plan, choice: Choice, settings) -> str:
+    """«Чей это заказ?» is answered.  Returns the client the settings' tables have learnt ("" — none): the caller
+    saves the settings."""
+    client, learnt = plan.order.client, ""
+    if not plan.company:
+        plan.company, plan.company_from = choice.company, CHOSEN
+        if choice.remember and client:
+            settings.clients[client] = choice.company
+            learnt = client
+    if choice.remember and client and settings.remember_payment:       # off: Н/П is never kept
+        settings.payments[client] = choice.payment
+        learnt = client
+    plan.payment, plan.payment_from = choice.payment, CHOSEN
+    return learnt
 
 
 @dataclass
@@ -404,14 +453,15 @@ def money(value) -> str:
     return whole.replace(".", ",")
 
 
-def _sum(rows: list[dict]) -> float:
-    total = 0.0
+def total(rows: list[dict]) -> float:
+    """The CRM's sums of the rows of an entry."""
+    found = 0.0
     for r in rows:
         try:
-            total += float(str(r.get("summ") or 0).replace(",", "."))
+            found += float(str(r.get("summ") or 0).replace(",", "."))
         except ValueError:
             pass
-    return total
+    return found
 
 
 def _facts(e: Entry) -> list[str]:
@@ -426,9 +476,8 @@ def _facts(e: Entry) -> list[str]:
     was = f" (было {plates['was']})" if plates.get("was") not in (None, plates.get("quantity")) else ""
     facts.append(f"{plates.get('quantity', '?')} шт{was}" + (" + обжиг" if len(e.rows) > 1 else ""))
     facts.append(f"{e.payment}, скидка {e.discount} %" if e.discount not in ("", "0") else f"{e.payment}, без скидки")
-    total = _sum(e.rows)
-    if total:
-        facts.append(money(total))
+    if total(e.rows):
+        facts.append(money(total(e.rows)))
     if any(r.get("over_limit") for r in e.rows):
         facts.append(OVER_LIMIT_NOTE)
     return facts
@@ -450,7 +499,10 @@ def entry_line(e: Entry) -> str:
 def entry_details(e: Entry) -> str:
     """«Подробнее» on the «Внесено» page: everything the journal keeps."""
     lines = [f"id_{e.order_id} · {e.at.replace('T', ' ')} · вход CRM «{e.login}»",
-             f"Предприятие: {e.company} ({e.company_from}), {e.payment}, скидка {e.discount} %", "", "Строки CRM:"]
+             f"Предприятие: {e.company} ({e.company_from}), {e.payment}, скидка {e.discount} %"]
+    if e.spent:
+        lines.append(f"Время: {e.spent}")
+    lines += ["", "Строки CRM:"]
     for r in e.rows:
         crm_row = f"№{r['crm_row']}" if r.get("crm_row") else "номер не известен"
         state = crm_row + (f", сумма {money(r['summ'])}" if r.get("summ") else "") if r.get("done") else "не внесена"
@@ -485,9 +537,11 @@ def _row_of(rows: list[CrmRow], reason: str, burn: bool) -> CrmRow | None:
 def enter(path: str, settings, disk: ctp.Disk, files, reader, crm, journal: Journal,
           today: datetime.date | None = None, ask: Callable[[Plan, list[str]], Choice | None] | None = None,
           counter=None, renamed=None, changed=None, make_dir=None, sleep=time.sleep,
-          now: Callable[[], datetime.datetime] = datetime.datetime.now, answer: str = "") -> Result:
+          now: Callable[[], datetime.datetime] = datetime.datetime.now, answer: str = "",
+          shown: Plan | None = None, wait: Callable[[str], None] | None = None) -> Result:
     """F9 on ``path``.  Refusal at any step says why (and what was already done); Fuse: F9 is off now.
-    ``answer``: the button of a Changed window was pressed (FIX, SURE)."""
+    ``answer``: the button of a Changed window was pressed (FIX, SURE).  ``shown``: the plan the operator has seen and
+    agreed to (a batch): that is entered, or nothing.  ``wait``: called while this minute has had its rows."""
     today = today or datetime.date.today()
     order = ctp.read_order(path, settings.roots, disk, today=today, copies=settings.copies,
                            past_days=settings.past_days)
@@ -499,11 +553,12 @@ def enter(path: str, settings, disk: ctp.Disk, files, reader, crm, journal: Jour
         return _into_done(result, settings, disk, files, journal, make_dir, renamed, sleep)
 
     if order.location.done:
-        return _again(order, entry, settings, disk, files, reader, crm, journal, today, answer, changed, now)
+        return _again(order, entry, settings, disk, files, reader, crm, journal, today, answer, changed, now, wait)
     if order.order_id:
         check, entry = _entered_before(order, entry, settings, disk, reader, journal, today, answer)
         if answer == FIX and check.fix:
-            return into_done(_put_right(check, entry, settings, disk, files, reader, crm, journal, today, changed, now))
+            return into_done(_put_right(check, entry, settings, disk, files, reader, crm, journal, today, changed, now,
+                                        wait))
 
     # 2. the whole row — nothing changes before it is known
     products = crm.products()
@@ -514,32 +569,28 @@ def enter(path: str, settings, disk: ctp.Disk, files, reader, crm, journal: Jour
                       "и обжиг). Ничего не внесено.")
     if entry and not (check and check.own):      # a press that stopped before its first row: the same company as then
         plan.company, plan.company_from, plan.payment = entry.company, entry.company_from, entry.payment
+    if shown and not (check and check.own):
+        plan.company, plan.company_from = shown.company, shown.company_from
+        plan.payment, plan.payment_from = shown.payment, shown.payment_from
     if not plan.company or not plan.payment:
         if ask is None:
             raise Refusal(f"Не знаю, чей это заказ: {plan.company_note or plan.payment_note}.")
-        company_asked = not plan.company
         choice = ask(plan, reader.companies())
         if choice is None:
             raise Refusal("Отменено: ничего не внесено.")
         if not reader.company_exists(choice.company):
             raise Refusal(f"В CRM нет предприятия «{choice.company}».")
-        if company_asked:
-            plan.company_from = "выбор оператора"
-        plan.company, plan.payment = choice.company, choice.payment
-        if choice.remember and order.client:                    # the caller saves the settings
-            if company_asked:
-                settings.clients[order.client] = choice.company
-                remembered = order.client
-            if settings.remember_payment:                       # off: Н/П is never kept
-                settings.payments[order.client] = choice.payment
-                remembered = order.client
+        remembered = take_answer(plan, choice, settings)
+    if shown and _in_short(plan) != _in_short(shown):
+        raise Refusal(f"Пока папка ждала своей очереди, она или CRM изменились: было «{_in_short(shown)}», стало "
+                      f"«{_in_short(plan)}». Не внесена — посмотрите её отдельно: Shift+F9, потом F9.")
     discount = crm.discount(plan.company, plan.payment)
-    check_fuse(settings, journal, sum(1 for r in plan.rows if r.entered is None), now())
+    _may_send(settings, journal, sum(1 for r in plan.rows if r.entered is None), now, wait)
 
     # 3. the number
     number_given = not order.order_id
     counter = counter or (lambda: ctp_number.open_counter(settings.counter))
-    order_id = ctp_number.give_number(order, counter, disk, files, renamed, changed)
+    order_id = ctp_number.give_number(order, counter, disk, files, renamed, changed, today, sleep)
     plan.order_id = order_id
     reason = ctp.reason(order)
     names = [p.name for p in order.pdfs]
@@ -566,6 +617,10 @@ def enter(path: str, settings, disk: ctp.Disk, files, reader, crm, journal: Jour
 
     # 5. into ГОТОВ
     return into_done(Result(order, entry, plan, remembered=remembered))
+
+
+def _in_short(plan: Plan) -> str:
+    return " · ".join([f"{plan.company}, {plan.payment}"] + [f"{r.product_text} {r.quantity} шт" for r in plan.rows])
 
 
 def _into_done(result: Result, settings, disk: ctp.Disk, files, journal: Journal, make_dir, renamed,
@@ -611,7 +666,7 @@ def _send(plan: Plan, rows: list[dict], entry: Entry, reason: str, discount: str
         # the new row: its number and sum for the journal (and, without an answer, whether it landed)
         landed = _row_of(reader.rows_after(last, plan.company), reason, row.what == "обжиг")
         if lost is not None and landed is None:
-            raise Refusal(f"CRM не ответила ({lost}), и строки «{row.what}» в CRM нет. Нажмите F9 ещё раз.")
+            raise Trouble(f"CRM не ответила ({lost}), и строки «{row.what}» в CRM нет. Нажмите F9 ещё раз.")
         mine.update(crm_row=landed.id if landed else None, summ=landed.summ if landed else "", done=True)
         if over:
             mine["over_limit"] = True
@@ -641,14 +696,14 @@ def _entered_before(order: ctp.Order, entry: Entry | None, settings, disk: ctp.D
     if answer == FIX and check.fix:
         return check, entry
     if check.unsure:                                 # the entry may be the other folder's too: no move either
-        raise Changed(check.text())
+        raise Changed(check)
     whole = here()
     if check.fix and check.in_the_way:
-        raise Changed(check.text(check.button), [(check.button, FIX)], whole)
+        raise Changed(check, FIX, whole)
     if check.stale or check.guessed:                 # for an operator to put right
-        raise Changed(check.text(), entry=whole)
+        raise Changed(check, entry=whole)
     if check.in_the_way and answer != SURE:          # a row beside it that may be this order's
-        raise Changed(check.text(check.button), [(check.button, SURE)], whole)
+        raise Changed(check, SURE, whole)
     if whole and (not check.known or not check.missing):        # not known: the journal has no row numbers either
         raise NotMoved(whole)
     if entry:
@@ -657,12 +712,12 @@ def _entered_before(order: ctp.Order, entry: Entry | None, settings, disk: ctp.D
 
 
 def _put_right(check: ctp_again.Check, entry: Entry | None, settings, disk: ctp.Disk, files, reader, crm,
-               journal: Journal, today: datetime.date, changed, now) -> Result:
+               journal: Journal, today: datetime.date, changed, now, wait) -> Result:
     """The order's rows in the CRM get the folder's number, product and file names, the way an operator changes
     them on the CRM's page «Изменить услугу» (crm.change_service).  Nothing is added; the date stays, so a
     folder of another day is put right too."""
     order = check.order
-    check_fuse(settings, journal, len(check.fix), now())
+    _may_send(settings, journal, len(check.fix), now, wait)
     pdfs_before = [p.name for p in order.pdfs]
     ctp_number.mark_pdfs(order, order.order_id, files, changed)       # a PDF saved again has no number yet
     reason, names = ctp.reason(order), [p.name for p in order.pdfs]
@@ -710,7 +765,7 @@ def _put_right(check: ctp_again.Check, entry: Entry | None, settings, disk: ctp.
 
 
 def _again(order: ctp.Order, entry: Entry | None, settings, disk: ctp.Disk, files, reader, crm, journal: Journal,
-           today: datetime.date, answer: str, changed, now) -> Result:
+           today: datetime.date, answer: str, changed, now, wait) -> Result:
     """F9 on a folder in ГОТОВ or НА МАШИНАХ: compare it with the CRM, put its rows there right, or enter what
     a director deleted (or was left when an earlier press stopped half way).  The folder stays where it lies.
     ``entry``: the journal's, if this PC entered it.  Raises Same, Changed; a Result — done."""
@@ -719,12 +774,12 @@ def _again(order: ctp.Order, entry: Entry | None, settings, disk: ctp.Disk, file
     journal.seen_in_crm(order.order_id, check.own + check.deleted)
     if check.fix:
         if answer != FIX:
-            raise Changed(check.text(check.button), [(check.button, FIX)])
-        return _put_right(check, entry, settings, disk, files, reader, crm, journal, today, changed, now)
+            raise Changed(check, FIX)
+        return _put_right(check, entry, settings, disk, files, reader, crm, journal, today, changed, now, wait)
     if not check.known or not check.missing or check.stale or check.unsure or not check.may_enter:
-        raise Same(check.tip()) if check.plain else Changed(check.text())       # nothing F9 may do
+        raise Same(check.tip()) if check.plain else Changed(check)              # nothing F9 may do
     if check.doubt(half is not None) and answer != SURE:
-        raise Changed(check.text(check.button), [(check.button, SURE)])
+        raise Changed(check, SURE)
 
     # the rows, for the company and Н/П of the old ones: it is the same order
     plan = ctp_run.plan(order, settings, crm.products(), None)
@@ -737,7 +792,7 @@ def _again(order: ctp.Order, entry: Entry | None, settings, disk: ctp.Disk, file
     if len(check.missing) > ROWS_A_PRESS:
         raise Refusal(f"За одно нажатие больше {ROWS_A_PRESS} строк CRM не вношу.")
     discount = crm.discount(plan.company, plan.payment)
-    check_fuse(settings, journal, len(check.missing), now())
+    _may_send(settings, journal, len(check.missing), now, wait)
     pdfs_before = [p.name for p in order.pdfs]
     ctp_number.mark_pdfs(order, order.order_id, files, changed)       # a PDF saved again has no number yet
     reason, names = ctp.reason(order), [p.name for p in order.pdfs]

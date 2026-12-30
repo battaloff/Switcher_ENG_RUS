@@ -17,7 +17,10 @@ The order of the changes (a failure stops everything after it):
 from __future__ import annotations
 
 import contextlib
+import datetime
 import os
+import queue
+import re
 import sys
 import threading
 import time
@@ -34,6 +37,7 @@ from .ctp import (
     Location,
     Order,
     Refusal,
+    Trouble,
     join,
     month_of,
     split,
@@ -42,7 +46,9 @@ from .ctp import (
 RETRIES = 5                  # the counter is busy (another PC): tries, a pause apart
 RETRY_PAUSE = 0.2
 MAX_ID = 99999               # F7's numbers have five digits; after 99999 it starts from 1
-MONTH_CACHE_SECONDS = 600    # the month before changes little: its highest number is kept a while
+DAY_KEPT_SECONDS = 3600      # the highest number of a day gone by is kept a while (highest_id)
+LISTS_AT_ONCE = 8            # days read at the same time
+RENAME_PAUSES = (0.1, 0.2, 0.3)      # a folder or a PDF is busy: an antivirus or a preview lets go of it in a moment
 CLIPBOARD_SEPARATOR = "\r\n       +       "   # F7's clipboard: the names, one per line, « + » before each
 
 
@@ -62,12 +68,12 @@ class _LockedFile:
         raw = self.f.read(64)
         text = raw.decode("utf-8", "replace").lstrip("﻿").strip()
         if not text:
-            raise Refusal(f"Нет счётчика номеров: файл «{self.path}» пустой. Скажите владельцу.")
+            raise Trouble(f"Нет счётчика номеров: файл «{self.path}» пустой. Скажите владельцу.")
         if not text.isdigit() or int(text) == 0:
-            raise Refusal(f"Нет счётчика номеров: в «{self.path}» не номер, а «{text[:20]}». Скажите владельцу.")
+            raise Trouble(f"Нет счётчика номеров: в «{self.path}» не номер, а «{text[:20]}». Скажите владельцу.")
         number = int(text)
         if number > MAX_ID:
-            raise Refusal(f"Счётчик номеров дошёл до {number} — после {MAX_ID} номера кончаются. Скажите "
+            raise Trouble(f"Счётчик номеров дошёл до {number} — после {MAX_ID} номера кончаются. Скажите "
                           "владельцу, пусть поправит счётчик.")
         return number
 
@@ -121,24 +127,24 @@ def open_counter(path: str, sleep: Callable[[float], None] = time.sleep) -> Iter
     """The counter file, held by this PC alone until the block ends.  Refusal if it is busy or missing."""
     path = path.strip()
     if not path:
-        raise Refusal("Не задан файл счётчика номеров: укажите его в настройках Switcher (как у F7, counter.txt).")
+        raise Trouble("Не задан файл счётчика номеров: укажите его в настройках Switcher (как у F7, counter.txt).")
     for attempt in range(RETRIES):
         try:
             f = _open_alone(path)
             break
         except BlockingIOError:
             if attempt == RETRIES - 1:
-                raise Refusal("Счётчик номеров занят (номер берёт другой компьютер). Нажмите ещё раз.") from None
+                raise Trouble("Счётчик номеров занят (номер берёт другой компьютер). Нажмите ещё раз.") from None
             sleep(RETRY_PAUSE)
         except OSError as exc:
             code = getattr(exc, "winerror", None) or exc.errno
             if isinstance(exc, FileNotFoundError) or code in NOT_FOUND:
-                raise Refusal(f"Нет счётчика номеров: файла «{path}» нет. Скажите владельцу — сам Switcher "
+                raise Trouble(f"Нет счётчика номеров: файла «{path}» нет. Скажите владельцу — сам Switcher "
                               "его не создаёт.") from None
             if code in NO_NETWORK:
-                raise Refusal(f"Нет связи с папкой счётчика номеров («{path}»). Проверьте сеть и нажмите ещё "
+                raise Trouble(f"Нет связи с папкой счётчика номеров («{path}»). Проверьте сеть и нажмите ещё "
                               "раз.") from None
-            raise Refusal(f"Не открыть счётчик номеров «{path}»: {exc}") from None
+            raise Trouble(f"Не открыть счётчик номеров «{path}»: {exc}") from None
     try:
         yield _LockedFile(f, path)
     finally:
@@ -163,51 +169,96 @@ def _ids_in(path: str, disk: Disk, depth: int = 3) -> tuple[int, str]:
     return best, where
 
 
-def _month_ids(month_path: str, disk: Disk) -> tuple[int, str]:
-    best, where = 0, ""
-    for entry in disk.list(month_path):
-        if entry.is_dir and DAY.match(entry.name.strip()):
-            found, name = _ids_in(join(month_path, entry.name), disk)
-            if found > best:
-                best, where = found, name
-    return best, where
+# a day before yesterday → when it was read, its highest number.  Numbers are given in the days of work: the folders of
+# a day gone by hardly change, and up to 0.9.14 every press read all of them again (a hundred lists on the 30th)
+_days_read: dict[str, tuple[float, tuple[int, str]]] = {}
+_days_lock = threading.Lock()
 
 
-_month_cache: dict[str, tuple[float, tuple[int, str]]] = {}
-_month_lock = threading.Lock()
+def _date_of(day: re.Match) -> datetime.date | None:
+    try:
+        return datetime.date(2000 + int(day.group(3)), int(day.group(2)), int(day.group(1)))
+    except ValueError:
+        return None
 
 
-def highest_id(loc: Location, disk: Disk, clock: Callable[[], float] = time.monotonic) -> tuple[int, str]:
-    """The highest folder number in the order's month and the month before; and the folder that has it."""
+def _days(loc: Location, disk: Disk) -> Iterator[tuple[str, datetime.date | None]]:
+    """The folders of the days of the order's month and the month before."""
     month_path, _ = split(loc.day_path)
     year_path, _ = split(month_path)
-    months = [(month_path, False)]
+    months = [month_path]
     prev_year, prev_month = (loc.day.year, loc.day.month - 1) if loc.day.month > 1 else (loc.day.year - 1, 12)
     prev_year_path = year_path if prev_year == loc.day.year else join(split(year_path)[0], str(prev_year))
     try:
-        for entry in disk.list(prev_year_path):
-            if entry.is_dir and month_of(entry.name) == prev_month:
-                months.append((join(prev_year_path, entry.name), True))
+        months += [join(prev_year_path, entry.name) for entry in disk.list(prev_year_path)
+                   if entry.is_dir and month_of(entry.name) == prev_month]
     except FileNotFoundError:
         pass
-    best, where = 0, ""
+    for month in months:
+        for entry in disk.list(month):
+            day = DAY.match(entry.name.strip()) if entry.is_dir else None
+            if day:
+                yield join(month, entry.name), _date_of(day)
+
+
+def _a_few_at_once(work: Callable, items: list) -> list:
+    """``work`` done on every item by LISTS_AT_ONCE threads; the first error is raised at once.  Threads of its own: those
+    of a ThreadPoolExecutor are waited for when the program closes, and a share that is gone answers after a minute."""
+    left, lock, answers = iter(enumerate(items)), threading.Lock(), queue.SimpleQueue()
+
+    def run() -> None:
+        while True:
+            with lock:
+                number, item = next(left, (None, None))
+            if number is None:
+                return
+            answer = number, None, RuntimeError("a list was not read")       # (an error of another kind is in the log)
+            try:
+                answer = number, work(item), None
+            except OSError as exc:
+                answer = number, None, exc
+            finally:
+                answers.put(answer)
+
+    for _ in range(min(LISTS_AT_ONCE, len(items))):
+        threading.Thread(target=run, name="switcher-days", daemon=True).start()
+    results = [None] * len(items)
+    for _ in items:
+        number, results[number], error = answers.get()
+        if error:
+            with lock:
+                left = iter(())
+            raise error
+    return results
+
+
+def highest_id(loc: Location, disk: Disk, today: datetime.date,
+               clock: Callable[[], float] = time.monotonic) -> tuple[int, str]:
+    """The highest folder number in the order's month and the month before; and the folder that has it.
+
+    The order's own day and the days from yesterday on are read every time, the others once in DAY_KEPT_SECONDS;
+    a few at a time, for a share answers each list only a moment later."""
+    yesterday = today - datetime.timedelta(1)
+
+    def look(day: tuple[str, datetime.date | None]) -> tuple[int, str]:
+        path, date = day
+        key = path.casefold()
+        gone_by = date is not None and date < yesterday and key != loc.day_path.casefold()
+        if gone_by:
+            with _days_lock:
+                kept = _days_read.get(key)
+            if kept and clock() - kept[0] < DAY_KEPT_SECONDS:
+                return kept[1]
+        found = _ids_in(path, disk)
+        if gone_by:
+            with _days_lock:
+                _days_read[key] = (clock(), found)
+        return found
+
     try:
-        for path, keep in months:
-            key = path.casefold()
-            with _month_lock:
-                cached = _month_cache.get(key) if keep else None
-            if cached and clock() - cached[0] < MONTH_CACHE_SECONDS:
-                found = cached[1]
-            else:
-                found = _month_ids(path, disk)
-                if keep:
-                    with _month_lock:
-                        _month_cache[key] = (clock(), found)
-            if found[0] > best:
-                best, where = found
+        return max(_a_few_at_once(look, list(_days(loc, disk))), key=lambda found: found[0], default=(0, ""))
     except OSError as exc:
-        raise Refusal(f"Не прочитать папки месяца, чтобы проверить счётчик номеров: {exc}") from None
-    return best, where
+        raise Trouble(f"Не прочитать папки месяца, чтобы проверить счётчик номеров: {exc}") from None
 
 
 # --- renaming -----------------------------------------------------------------------------------------
@@ -229,19 +280,36 @@ class LocalFiles:
         return os.path.isdir(ctp.long_path(path))
 
 
+def busy(exc: OSError) -> bool:
+    """Another program has the file or the folder open."""
+    return (getattr(exc, "winerror", None) or exc.errno) in (5, 13, SHARING_VIOLATION, LOCK_VIOLATION)
+
+
 def why(exc: OSError) -> str:
-    code = getattr(exc, "winerror", None)
-    if code in (5, 32, 33):
+    if getattr(exc, "winerror", None) and busy(exc):
         return "файл открыт в другой программе"
     return exc.strerror or str(exc)
 
 
-def mark_pdfs(order: Order, order_id: str, files: Files, notify: Callable[[str], None] | None = None) -> None:
+def rename(files: Files, old: str, new: str, pauses: list[float], sleep: Callable[[float], None] = time.sleep) -> None:
+    """A rename, tried again while the name is busy: after each of ``pauses`` (used up on the way)."""
+    while True:
+        try:
+            return files.rename(old, new)
+        except OSError as exc:
+            if not pauses or not busy(exc):
+                raise
+        sleep(pauses.pop(0))
+
+
+def mark_pdfs(order: Order, order_id: str, files: Files, notify: Callable[[str], None] | None = None,
+              sleep: Callable[[float], None] = time.sleep) -> None:
     """Give every PDF without a number the folder's one: NN after the highest there, in F7's order, without
     gaps (a PDF that can't be renamed doesn't take its NN, as in F7).  Refusal if any is left without."""
     pdf_dir = join(order.path, order.pdf_folder)
     last = max((p.number for p in order.pdfs if p.number is not None), default=0)
     failed: list[tuple[str, str]] = []
+    pauses = list(RENAME_PAUSES)                               # for all of them together
     renamed = False
     for p in order.pdfs:
         if p.number is not None:
@@ -253,7 +321,7 @@ def mark_pdfs(order: Order, order_id: str, files: Files, notify: Callable[[str],
                 raise OSError(0, f"имя с номером длиннее {MAX_NAME} символов")
             if files.exists(join(pdf_dir, new)):
                 raise FileExistsError(0, f"«{new}» уже есть")
-            files.rename(join(pdf_dir, p.name), join(pdf_dir, new))
+            rename(files, join(pdf_dir, p.name), join(pdf_dir, new), pauses, sleep)
         except OSError as exc:
             failed.append((p.name, why(exc)))
             p.new_name = p.name
@@ -273,20 +341,22 @@ def mark_pdfs(order: Order, order_id: str, files: Files, notify: Callable[[str],
 
 def give_number(order: Order, counter: Callable[[], contextlib.AbstractContextManager[CounterFile]], disk: Disk,
                 files: Files, renamed: Callable[[str, str], None] | None = None,
-                changed: Callable[[str], None] | None = None) -> str:
+                changed: Callable[[str], None] | None = None, today: datetime.date | None = None,
+                sleep: Callable[[float], None] = time.sleep) -> str:
     """The order's number: its own if the folder has one (only PDFs without a number get it), else the
     counter's — the folder is renamed, the counter moves on, then the PDFs.  ``order`` is updated to the
-    new names.  ``renamed(old, new)`` / ``changed(folder)`` tell Explorer (SHChangeNotify)."""
+    new names.  ``renamed(old, new)`` / ``changed(folder)`` tell Explorer (SHChangeNotify).  ``today``: the
+    order's day unless given."""
     if order.order_id:
-        mark_pdfs(order, order.order_id, files, changed)
+        mark_pdfs(order, order.order_id, files, changed, sleep)
         return order.order_id
     # the folders are looked at before the counter is taken, to hold it for as short a time as can be (a
     # number given meanwhile on another PC moves the counter past it too)
-    highest, where = highest_id(order.location, disk)
+    highest, where = highest_id(order.location, disk, today or order.location.day)
     with counter() as numbers:
         number = numbers.read()
         if number <= highest:
-            raise Refusal(f"Счётчик номеров сбился: в счётчике {number}, а в папках этого и прошлого месяца уже "
+            raise Trouble(f"Счётчик номеров сбился: в счётчике {number}, а в папках этого и прошлого месяца уже "
                           f"есть {highest} («{where}»). Скажите владельцу. Ничего не изменено.")
         order_id = f"{number:05d}"
         new_name = ctp.folder_with_id(order.name, order_id)
@@ -298,7 +368,7 @@ def give_number(order: Order, counter: Callable[[], contextlib.AbstractContextMa
         if files.exists(new_path):
             raise Refusal(f"Папка «{new_name}» уже есть. Ничего не изменено.")
         try:
-            files.rename(old_path, new_path)
+            rename(files, old_path, new_path, list(RENAME_PAUSES), sleep)
         except OSError as exc:
             raise Refusal(f"Не переименовать папку заказа ({why(exc)}): закройте файлы из неё — Corel, PDF, "
                           "просмотр — и нажмите ещё раз. Номер не потрачен.") from None
@@ -309,13 +379,13 @@ def give_number(order: Order, counter: Callable[[], contextlib.AbstractContextMa
             numbers.write(number + 1 if number < MAX_ID else 1)
         except OSError as exc:
             # the folder has the number: the next press sees it; the counter is checked against it then
-            raise Refusal(f"Папка получила номер id_{order_id}, но счётчик номеров не записан ({exc}). Скажите "
+            raise Trouble(f"Папка получила номер id_{order_id}, но счётчик номеров не записан ({exc}). Скажите "
                           "владельцу: следующий номер должен быть больше.") from None
     order.location.path, order.location.name = new_path, new_name
     order.order_id = order_id
     if renamed:
         renamed(old_path, new_path)
-    mark_pdfs(order, order_id, files, changed)
+    mark_pdfs(order, order_id, files, changed, sleep)
     return order_id
 
 

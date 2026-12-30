@@ -38,7 +38,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from .ctp import Product, Refusal
+from .ctp import Product, Trouble
 
 TIMEOUT = 20
 # who the CRM lets add services (pages/action/add_service.php); in this shop «menezher» are the operators
@@ -61,8 +61,14 @@ LIMIT_REFUSED = re.compile(r"больше\s+лимита", re.IGNORECASE)    # �
 TAG = re.compile(r"<[^>]+>")
 
 
-class CrmFailed(Refusal):
+class CrmFailed(Trouble):
     """The CRM said no (its own words), or could not be reached before anything was sent."""
+
+
+class RowRefused(CrmFailed):
+    """… to this order only."""
+
+    everyone = False
 
 
 class NoAnswer(Exception):
@@ -230,7 +236,8 @@ class Crm:
 
     def check_form(self) -> None:
         """The service form still has every field Switcher sends (the CRM on the server may be newer)."""
-        missing = [f for f in FORM_FIELDS if f not in form_names(self._page("index.php?page=service"))]
+        there = form_names(self._page("index.php?page=service"))     # once: it is the CRM's slowest page
+        missing = [f for f in FORM_FIELDS if f not in there]
         if missing:
             raise CrmFailed("Форма «Обслуживание клиентов» в CRM изменилась (нет полей: " + ", ".join(missing)
                             + "). Внесение выключено, пока Switcher не обновят.")
@@ -266,7 +273,7 @@ class Crm:
                                                           "product_type": PLATES, "payment_type": PAYMENT_CODE[payment]})
         value = r.text.strip()
         if not re.fullmatch(r"\d+(?:[.,]\d+)?", value):
-            raise CrmFailed(f"CRM не дала скидку предприятия «{company}» (ответ «{value[:40]}»).")
+            raise RowRefused(f"CRM не дала скидку предприятия «{company}» (ответ «{value[:40]}»).")
         return value
 
     # -- those that do -------------------------------------------------------------------------------
@@ -290,33 +297,33 @@ class Crm:
 
     def change_service(self, row, quantity: int, reason: str, product: Product | None = None) -> None:
         """Another quantity, other file names and (if given) another product in the CRM's ``row`` (CrmRow), as
-        the operator does it on the row's page.  CrmFailed: the CRM refused, or its page is not what it was
+        the operator does it on the row's page.  RowRefused: the CRM refused, or its page is not what it was
         (nothing changed)."""
         page = self._page(EDIT_PAGE.format(company=row.company_id, row=row.id))
         form = EditForm(page)
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(form.action).query)
         if query.get("id") != [str(row.id)]:
             said = _page_error(page) or _page_error(page, ALERT_WARNING)
-            raise CrmFailed(f"CRM не открыла строку №{row.id} для изменения" + (f": {said}" if said else
-                            " — похоже, у этого входа нет права менять услуги."))
+            raise RowRefused(f"CRM не открыла строку №{row.id} для изменения" + (f": {said}" if said else
+                             " — похоже, у этого входа нет права менять услуги."))
         missing = [f for f in EDIT_FIELDS if not form.fields.get(f, "").strip() and f != "reason"]
         if missing or "reason" not in form.fields:
-            raise CrmFailed(f"Форма «Изменить услугу» в CRM изменилась или строка №{row.id} заполнена не вся (нет: "
-                            + ", ".join(missing or ["reason"]) + "). Исправьте строку в CRM руками.")
+            raise RowRefused(f"Форма «Изменить услугу» в CRM изменилась или строка №{row.id} заполнена не вся (нет: "
+                             + ", ".join(missing or ["reason"]) + "). Исправьте строку в CRM руками.")
         if _number(form.fields["product_capacity"]) != _number(row.quantity):
-            raise CrmFailed(f"В CRM у строки №{row.id} уже другое количество ({form.fields['product_capacity']} шт). "
-                            "Нажмите F9 ещё раз.")
+            raise RowRefused(f"В CRM у строки №{row.id} уже другое количество ({form.fields['product_capacity']} шт). "
+                             "Нажмите F9 ещё раз.")
         fields = {**form.fields, "product_capacity": str(quantity), "reason": _crlf(reason)}
         if product:
             offered = [v for v in form.options.get("product_name", []) if v.split("@")[0] == product.id]
             if not offered:
-                raise CrmFailed(f"На странице строки №{row.id} в CRM нет продукции «{product.name}». Исправьте строку "
-                                "в CRM руками.")
+                raise RowRefused(f"На странице строки №{row.id} в CRM нет продукции «{product.name}». Исправьте строку "
+                                 "в CRM руками.")
             fields["product_name"] = offered[0]
         r = self._post(form.action, fields)
         if r.status not in (301, 302, 303) or not EDITED.search(r.location):
-            raise CrmFailed(f"CRM не изменила строку №{row.id}: "
-                            + (_page_error(r.text) or f"ответ {r.status} без текста ошибки."))
+            raise RowRefused(f"CRM не изменила строку №{row.id}: "
+                             + (_page_error(r.text) or f"ответ {r.status} без текста ошибки."))
 
     def add_service(self, company: str, product: Product, quantity: int, reason: str, discount: str,
                     payment: str) -> bool:
@@ -333,7 +340,7 @@ class Crm:
             return bool(OVER_LIMIT.search(r.location))
         error = _page_error(r.text)
         if LIMIT_REFUSED.search(error):
-            raise CrmFailed(f"CRM не вносит сверх лимита долга: на сервере старая add_service.php "
-                            f"(ответ CRM: «{error}»).")
+            raise RowRefused(f"CRM не вносит сверх лимита долга: на сервере старая add_service.php "
+                             f"(ответ CRM: «{error}»).")
         raise CrmFailed("CRM не добавила строку: " + (error or f"ответ {r.status} без текста ошибки — "
                                                       "похоже, у этого входа нет права вносить услуги."))

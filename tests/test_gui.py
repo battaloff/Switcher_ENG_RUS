@@ -1537,3 +1537,111 @@ def test_whose_order_asks_for_the_company_and_payment(window):
     ROOT.update()
     dialog.ok()
     assert (answers[-1].company, answers[-1].payment, answers[-1].remember) == ("ACME LLC", "Н", True)
+
+
+# --- the list of Ctrl+Shift+F9 -------------------------------------------------------------------------------------
+
+class ListOnScreen:
+    """tests/test_ctp_batch.Many with the real window (switcher/ctp_batch_ui.py)."""
+
+    def __init__(self):
+        import types
+
+        from test_ctp_batch import BETA, Many, pdfs
+
+        from switcher.ctp_batch_ui import BatchWindow
+
+        self.s = s = Many({BETA: pdfs("1030-790_4_acme panch_lid.pdf"), "нет подписи": pdfs("1030-790_4_acme panch_a.pdf")})
+        self.closed, self.to_the_question = [], []
+
+        def window(batch, go):
+            s.batch, s.go = batch, go
+            self.w = BatchWindow(types.SimpleNamespace(root=ROOT, call=lambda fn: fn()), batch, go,
+                                 lambda: self.closed.append(1), lambda: self.to_the_question.append(1))
+            return self.w
+
+        s.keys.list_window = window
+        s.press("enter-many")
+        ROOT.update()
+
+    def rows(self):
+        return [self.w.tree.item(row, "values") for row in self.w.tree.get_children()]
+
+    def click_the_mark(self, row):
+        self.w.tree.update_idletasks()
+        x, y, width, height = self.w.tree.bbox(str(row), "on")
+        self.w.tree.event_generate("<Button-1>", x=x + width // 2, y=y + height // 2)
+        ROOT.update()
+
+
+@pytest.fixture
+def listed():
+    on_screen = ListOnScreen()
+    yield on_screen
+    if on_screen.w.win.winfo_exists():
+        on_screen.w.win.destroy()
+    ROOT.update()
+
+
+def test_the_list_is_seen_chosen_from_and_entered(listed):
+    w = listed.w
+    assert listed.rows() == [
+        ("☑", "ACME + обжиг 8 pl", "ACME LLC · П", "1030 x 790 · 8 шт + обжиг", "будет внесена"),
+        ("☑", "BETA 4 pl", "ACME LLC · П", "1030 x 790 · 4 шт", "будет внесена"),
+        ("", "нет подписи", "", "", "В имени папки нет подписи «N pl»: сначала посчитайте пластины (F8).")]
+    assert w.title.cget("text") == "К внесению: 2 папки, 12 пластин" and w.main.cget("text") == "Внести 2"
+    assert w.box.get("1.0", "end").startswith("Папка: «ACME + обжиг     8 pl»") and not w.stop.winfo_manager()
+    listed.click_the_mark(1)
+    listed.click_the_mark(2)                                     # nothing to mark there
+    assert [row[0] for row in listed.rows()] == ["☑", "☐", ""] and w.main.cget("text") == "Внести 1"
+    assert "посчитайте пластины (F8)" in w.box.get("1.0", "end")            # … and the box is about that one now
+    w._select(1)
+    w._space(None)
+    assert w.main.cget("text") == "Внести 2"
+    w._enter_key(None)
+    assert w.title.cget("text").startswith("Внесено 2 из 2") and len(listed.s.w.form.posts) == 3
+    assert [row[4] for row in listed.rows()][:2] == ["внесена · 200 → ГОТОВ", "внесена · 100 → ГОТОВ"]
+    assert not w.main.winfo_manager() and not listed.closed
+    w._enter_key(None)                                           # nothing is left to do
+    assert listed.closed == [1] and not w.win.winfo_exists()
+
+
+def test_the_list_is_closed_while_it_is_at_work(listed):
+    from switcher import ctp_batch
+
+    w, seen = listed.w, []
+    real = listed.s.w.form.add_service
+
+    def closes(*args):
+        ROOT.update()
+        if w.win.winfo_exists():
+            seen.append((w.title.cget("text"), bool(w.stop.winfo_manager()), bool(w.main.winfo_manager())))
+            w.close()
+        return real(*args)
+
+    listed.s.w.form.add_service = closes
+    listed.s.batch.stage = ctp_batch.ASKING                      # «Чей это заказ?» is open: it can't be closed then
+    w.close()
+    assert listed.to_the_question == [1] and w.win.winfo_exists() and not listed.closed
+    listed.s.batch.stage = ctp_batch.LIST
+    w.go()
+    assert seen[0] == ("Вношу: 1 из 2", True, False) and listed.closed == [1]
+    assert listed.s.states()[:2] == [ctp_batch.ENTERED, ctp_batch.READY]           # the one at work is finished
+
+
+def test_what_did_not_go_in_is_shown_first(listed):
+    from switcher.ctp_crm import RowRefused
+
+    real = listed.s.w.form.add_service
+
+    def refuses_beta(company, product, quantity, reason, *rest):
+        if "_lid" in reason:
+            raise RowRefused("CRM не вносит сверх лимита долга.")
+        return real(company, product, quantity, reason, *rest)
+
+    listed.s.w.form.add_service = refuses_beta
+    listed.w.go()
+    assert listed.w.selected().name.startswith("BETA") and "сверх лимита" in listed.w.box.get("1.0", "end")
+    assert listed.w.title.cget("text").startswith("Внесено 1 из 2") and listed.rows()[1][0] == "☐"
+    listed.w.copy()
+    assert "BETA (id_63216) 4 pl — ACME LLC · П · 1030 x 790 · 4 шт; CRM не вносит" in ROOT.clipboard_get()

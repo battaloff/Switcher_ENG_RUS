@@ -321,7 +321,7 @@ def test_f9_right_after_f8_waits_for_it():
         order.append("f8 done")
 
     s.select_again = slow
-    s.keys._enter = lambda path, settings, p: order.append("f9")
+    s.keys._enter = lambda turn, p, answer, spent: order.append("f9")
     f8 = threading.Thread(target=s.keys.press, args=("count", 7))
     f8.start()
     assert counting.wait(5)

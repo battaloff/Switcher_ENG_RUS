@@ -1,7 +1,10 @@
 """«Внести в CRM»: the order number, as F7 gives it (switcher/ctp_number.py).  Every name is made up."""
 
 import contextlib
+import datetime
 import os
+import threading
+import time
 
 import pytest
 from test_ctp import DAY, DAY_PATH, ROOT, FakeDisk
@@ -12,8 +15,8 @@ from switcher.ctp_number import give_number, month_of, open_counter
 
 
 @pytest.fixture(autouse=True)
-def _fresh_month_cache():
-    ctp_number._month_cache.clear()
+def _no_days_read():
+    ctp_number._days_read.clear()
 
 
 class FakeFiles:
@@ -112,17 +115,90 @@ def test_the_highest_number_is_looked_for_in_every_group_of_two_months():
                   "НЕ ГОТОВ": {"D   (id_00250)     1 pl": {}}},
                  {"30.11.26": {"E   (id_00290)     1 pl": {}}})
     loc = ctp.locate(f"{DAY_PATH}\\X     1 pl", [ROOT])
-    assert ctp_number.highest_id(loc, disk) == (400, "C   (id_00400)     1 pl")   # ГОТОВ\НА МАШИНАХ
+    assert ctp_number.highest_id(loc, disk, DAY) == (400, "C   (id_00400)     1 pl")   # ГОТОВ\НА МАШИНАХ
     disk.tree["2026"]["CЕНТЯБРЬ"] = {"1.9.26": {"F   (id_99000)     1 pl": {}}}   # not the month before
-    assert ctp_number.highest_id(loc, disk)[0] == 400
+    assert ctp_number.highest_id(loc, disk, DAY)[0] == 400
+
+
+class Slow(FakeDisk):
+    """Every list takes a moment, as on a share; ``seen`` — the lists that were asked for."""
+
+    def __init__(self, tree):
+        super().__init__(tree)
+        self.seen, self.now, self.most, self.lock = [], 0, 0, threading.Lock()
+
+    def list(self, path):
+        with self.lock:
+            self.seen.append(path)
+            self.now += 1
+            self.most = max(self.most, self.now)
+        time.sleep(.002)
+        try:
+            return super().list(path)
+        finally:
+            with self.lock:
+                self.now -= 1
+
+
+def test_only_the_last_days_are_read_at_every_press():
+    # up to 0.9.14 every press read all the days of the month again: on the 30th a hundred lists, one by one
+    december = {f"{n}.12.26": {f"A   (id_{n:05d})     1 pl": {}, "ГОТОВ": {}} for n in range(1, 31)}
+    disk = Slow({"2026": {"ДЕКАБРЬ": december, "НОЯБРЬ": {f"{n}.11.26": {} for n in range(1, 31)}}})
+    today, now = datetime.date(2026, 12, 30), [0.0]
+    loc = ctp.locate(f"{ROOT}\\2026\\ДЕКАБРЬ\\30.12.26\\X     1 pl", [ROOT])
+
+    def highest():
+        disk.seen.clear()
+        return ctp_number.highest_id(loc, disk, today, clock=lambda: now[0])[0]
+
+    assert highest() == 30 and len(disk.seen) > 80 and 1 < disk.most <= ctp_number.LISTS_AT_ONCE
+    december["29.12.26"]["ГОТОВ"]["B   (id_00077)     1 pl"] = {}                    # yesterday's, and today's: fresh
+    december["2.12.26"]["ГОТОВ"]["B   (id_00088)     1 pl"] = {}                     # a day gone by: in a while
+    assert highest() == 77 and len(disk.seen) == 7                                    # 3 for the months, 2 days × 2
+    now[0] = ctp_number.DAY_KEPT_SECONDS + 1
+    assert highest() == 88
+    old = ctp.locate(f"{ROOT}\\2026\\ДЕКАБРЬ\\2.12.26\\X     1 pl", [ROOT])      # the order's own day is always read
+    december["2.12.26"]["ГОТОВ"]["B   (id_00099)     1 pl"] = {}
+    assert ctp_number.highest_id(old, disk, today, clock=lambda: now[0])[0] == 99
+
+
+def test_a_day_that_cannot_be_read_stops_everybody():
+    disk = share({"ACME     8 pl": {"PDF": dict(PDFS)}}, {"30.11.26": {}, "29.11.26": {}})
+    loc, real = ctp.locate(f"{DAY_PATH}\\X     1 pl", [ROOT]), disk.list
+
+    def unreadable(path):
+        if path.endswith("29.11.26"):
+            raise PermissionError(13, "no access")
+        return real(path)
+
+    disk.list = unreadable
+    with pytest.raises(Refusal, match="Не прочитать папки месяца") as refused:
+        ctp_number.highest_id(loc, disk, DAY)
+    assert refused.value.everyone
 
 
 def test_a_folder_windows_wont_rename_spends_no_number():
     disk = share({"ACME     8 pl": {"PDF": dict(PDFS)}})
     files, counter = FakeFiles(disk, fail={"ACME     8 pl"}), FakeCounter(63215)
     with pytest.raises(Refusal, match="Номер не потрачен"):
-        give_number(order_on(disk, "ACME     8 pl"), counter, disk, files)
+        give_number(order_on(disk, "ACME     8 pl"), counter, disk, files, sleep=lambda seconds: None)
     assert counter.written == [] and "ACME     8 pl" in disk.tree["2026"]["ДЕКАБРЬ"]["5.12.26"]
+
+
+def test_a_name_busy_for_a_moment_is_waited_for():
+    # an antivirus or a preview has the file open: «закройте файлы и нажмите ещё раз» was the answer up to 0.9.14
+    disk = share({"ACME     8 pl": {"PDF": dict(PDFS)}})
+    files, counter, waited = FakeFiles(disk, fail={"ACME     8 pl", "745-605_4_acme_b.pdf"}), FakeCounter(63215), []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        if waited in ([.1, .2], [.1, .2, .1]):                     # the folder is let go of, then the PDF
+            files.fail.discard("ACME     8 pl" if len(waited) == 2 else "745-605_4_acme_b.pdf")
+
+    assert give_number(order_on(disk, "ACME     8 pl"), counter, disk, files, sleep=sleep) == "63215"
+    assert waited == [.1, .2, .1] and counter.written == [63216]
+    names = disk.tree["2026"]["ДЕКАБРЬ"]["5.12.26"]["ACME   (id_63215)     8 pl"]["PDF"]
+    assert sorted(names) == ["745-605_4_acme_A (id_63215_01).pdf", "745-605_4_acme_b (id_63215_02).pdf"]
 
 
 def test_a_pdf_left_without_a_number_gets_it_on_the_next_press():
@@ -130,7 +206,7 @@ def test_a_pdf_left_without_a_number_gets_it_on_the_next_press():
     disk = share({"ACME     12 pl": {"PDF": pdfs}})
     files, counter = FakeFiles(disk, fail={"745-605_4_acme_b.pdf"}), FakeCounter(63215)
     with pytest.raises(Refusal, match="id_63215 присвоен, но не все PDF помечены: «745-605_4_acme_b.pdf»"):
-        give_number(order_on(disk, "ACME     12 pl"), counter, disk, files)
+        give_number(order_on(disk, "ACME     12 pl"), counter, disk, files, sleep=lambda seconds: None)
     assert counter.written == [63216]                              # the number is spent
     folder = "ACME   (id_63215)     12 pl"
     names = disk.tree["2026"]["ДЕКАБРЬ"]["5.12.26"][folder]["PDF"]
