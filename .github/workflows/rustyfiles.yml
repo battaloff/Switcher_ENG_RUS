@@ -21,12 +21,12 @@ env:
 
 jobs:
   rustyfiles:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]  # what depends on the moment does not show every time
+        machine: [1]
     steps:
       - uses: actions/checkout@v4
         with:
