@@ -230,7 +230,8 @@ renames the selected folder (F8), RustyFiles drops the selection and leaves only
 goes by the cursor, for another folder may be there by then: `select_again` puts the selection back right after F8's
 renaming (Ctrl+Space, only with the cursor on the new name). F8 deletes in RustyFiles when its «Клавиши Total Commander»
 are on (off by default): Switcher's hook keeps the key from it. `tools/windows_rustyfiles_check.py` tries all of this on
-the real program, in a workflow of its own (`rustyfiles.yml`, with `windows_list_check.py` on it too) that runs only
+the real program (what of its save windows can be read and pressed from outside: `tools/windows_rustyfiles_save_check.py`),
+in a workflow of its own (`rustyfiles.yml`, with `windows_list_check.py` on it too) that runs only
 when these files change.
 
 **CorelDRAW docker.** The user's docker «POLITEXT» was made by «Corel Docker Studio» (a .NET tool;

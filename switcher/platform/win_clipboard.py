@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 COPY_SECONDS = 0.6            # so long the program has for Ctrl+C
 TYPED_AT_MOST = 200           # characters: half a second of typing
 QUIET_SECONDS = 0.25          # before Ctrl+V: nobody has had the clipboard open for so long
+AGAIN_SECONDS = 0.02          # … before a second Ctrl+C: some look at it all the time, always after the same while
 BUSY_SECONDS = 1.5            # … and so long that is waited for
 PASTE_SECONDS = 0.25          # what is sent after Ctrl+V waits so long
 PUT_BACK_SECONDS = 0.8        # … and what was in the clipboard: a busy program gets to Ctrl+V only then
@@ -141,7 +142,7 @@ class Selection:
         came, in_use = self._comes()
         if (in_use or followed) and not came:              # (it may have been open for less than a look)
             log.info("the clipboard was in use, and Ctrl+C brought nothing: once more")
-            self.kept = not self._wait_until_quiet(0)
+            self.kept = not self._wait_until_quiet(AGAIN_SECONDS)
             came = not self.kept and self._comes()[0]
         if came and self._ours:
             return self._ours
@@ -243,21 +244,24 @@ class Selection:
         return came, in_use
 
     def _wait_until_quiet(self, seconds: float) -> bool:
-        """Nobody has the clipboard open, nor has had it for ``seconds``."""
+        """Nobody has the clipboard open, nor has had it for ``seconds``.  A program that looks at it all the time never
+        leaves it alone for so long: then it is right after a look."""
         self.keeper = ""
-        began = now = quiet = self._clock()
-        while now - began < BUSY_SECONDS:
+        began = now = quiet = opened = self._clock()
+        while now - began < BUSY_SECONDS + seconds:
+            looked = False
             if self._system.is_open():
+                opened = opened if quiet is None else now
                 quiet, self.keeper = None, self._system.holder() or self.keeper
             elif quiet is None:
-                quiet = now
-            if quiet is not None and now - quiet >= seconds:
+                quiet, looked = now, now - began >= BUSY_SECONDS and now - opened < seconds
+            if quiet is not None and (now - quiet >= seconds or looked):
                 if self._system.free():
                     took = now - began - seconds
                     if self.keeper and took > 0.05:
                         log.info("%s had the clipboard open: %.0f ms until it was free", self.keeper, took * 1000)
                     return True
-                quiet = None                               # opened without a window: Windows does not tell by whom
+                quiet, opened = None, now                  # opened without a window: Windows does not tell by whom
             self._sleep(LOOK_SECONDS)
             now = self._clock()
         log.warning("the clipboard is kept open by %s", self.keeper or "some program")

@@ -358,6 +358,40 @@ def test_files_are_selected():
     assert d.swap() is None and d.number() == before + 2
 
 
+@pytest.mark.parametrize("field", [TYPED, LINES])
+@pytest.mark.parametrize("every, hold", [(0.05, 0.005), (0.1, 0.005), (0.2, 0.05), (0.24, 0.002)])
+def test_a_program_that_looks_at_the_clipboard_all_the_time(every, hold, field):
+    """It never leaves it alone for a quarter of a second: Ctrl+V goes right after a look of it."""
+    for start in range(10):
+        d = Desk(field, slow=0.002)
+
+        def look(d=d):
+            d.follow("a manager", hold)
+            d.later(every, look)
+
+        d.later(every * start / 10, look)
+        for press in range(4):
+            assert d.swapped() and d.field == (field if press % 2 else OTHER[field]), (start, press)
+            assert not d.selection.kept
+            d.sleep(1.5)
+        assert d.text == USERS and d.now < 4 * (BUSY_SECONDS + 1 + 1.5)
+
+
+def test_the_others_come_right_after_a_slow_one():
+    """Explorer waits while a slow program has the clipboard: this is no moment for Ctrl+V."""
+    for closes in [ms / 1000 for ms in (1200, 1400, *range(1500, 1560), 1700, 1740, 1800)]:
+        d = Desk(LINES, slow=0.006)
+        assert d.selection.copy() == LINES
+        d.followers = [("slow", 0.001, closes), ("explorer", 0.0507, 0.08)]      # (it is seen free for a moment)
+        done = d.selection.replace(LINES_MEANT)
+        d.sleep(d.slow + 0.001)
+        assert d.field == (LINES_MEANT if done else LINES) and d.wasted == 0, closes
+        assert done or d.selection.kept
+        d.followers = []
+        d.sleep(20)
+        assert d.text == USERS, closes
+
+
 def test_a_program_that_keeps_the_clipboard():
     d = Desk(LINES)
     d.opened_by("Hanging")

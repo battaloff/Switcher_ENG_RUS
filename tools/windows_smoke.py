@@ -214,10 +214,11 @@ user32.SetWindowLongPtrW.restype = ctypes.c_void_p
 user32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 user32.DefWindowProcW.restype = ctypes.c_ssize_t
 user32.OpenClipboard.argtypes = user32.AddClipboardFormatListener.argtypes = (wintypes.HWND,)
+user32.SetTimer.argtypes = (wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p)
 
 @Procedure
 def heard(hwnd, message, w, l):
-    if message == 0x031D:                                        # WM_CLIPBOARDUPDATE
+    if message in (0x031D, 0x0113):                              # WM_CLIPBOARDUPDATE, WM_TIMER
         for _ in range(200):
             if user32.OpenClipboard(hwnd):
                 time.sleep(hold)
@@ -228,6 +229,8 @@ def heard(hwnd, message, w, l):
 
 hwnd = user32.CreateWindowExW(0, "STATIC", "clipboard follower", 0, 0, 0, 0, 0, None, None, None, None)
 user32.SetWindowLongPtrW(hwnd, -4, heard)
+if len(sys.argv) > 2:                                            # looks at it all the time as well
+    user32.SetTimer(hwnd, 1, int(float(sys.argv[2]) * 1000), None)
 print("ready" if user32.AddClipboardFormatListener(hwnd) else "not told of changes", flush=True)
 message = wintypes.MSG()
 while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
@@ -261,7 +264,8 @@ def who_follows_the_clipboard() -> str:
 
 def check_clipboard(app, layout, select, screen, press, results) -> None:
     """Shift+Pause beside the programs that open the clipboard after every change of it: a program told to copy or to paste
-    just then does nothing.  Explorer and Windows itself do that here; one slower than they are is added."""
+    just then does nothing.  Explorer and Windows itself do that here; one slower than they are is added, and one that never
+    stops looking."""
     import pyperclip
 
     from switcher.layouts import EN
@@ -270,9 +274,11 @@ def check_clipboard(app, layout, select, screen, press, results) -> None:
     typed, meant = "vfibyf? rfr ltkf", "машина, как дела"
     told = [f"after a change the clipboard is opened by {who_follows_the_clipboard()}"]
 
-    def follower(hold: float):
-        process = subprocess.Popen([sys.executable, "-c", FOLLOWER, str(hold)], stdout=subprocess.PIPE, text=True)
-        print(f"   a program that has the clipboard open for {hold} s after every change: {process.stdout.readline().strip()}")
+    def follower(hold: float, every: float = 0):
+        process = subprocess.Popen([sys.executable, "-c", FOLLOWER, str(hold)] + [str(every)] * bool(every),
+                                   stdout=subprocess.PIPE, text=True)
+        print(f"   a program that has the clipboard open for {hold} s after every change"
+              f"{f', and every {every} s' if every else ''}: {process.stdout.readline().strip()}")
         return process
 
     def shows(text: str) -> bool:
@@ -289,7 +295,7 @@ def check_clipboard(app, layout, select, screen, press, results) -> None:
             for number, expected in enumerate((other, there), 1):
                 began = time.perf_counter()
                 press()
-                while not shows(expected) and time.perf_counter() - began < 2:
+                while not shows(expected) and time.perf_counter() - began < 4:
                     time.sleep(0.01)
                 took = time.perf_counter() - began
                 longest = max(longest, took)
@@ -306,9 +312,10 @@ def check_clipboard(app, layout, select, screen, press, results) -> None:
         return right, longest, wrong
 
     pauses = (0.15, 0.3, 0.6)
-    for hold in (0, 0.02, 0.1):
-        process = follower(hold) if hold else None
-        beside = f"beside a program that has the clipboard open for {hold * 1000:.0f} ms after every change" if hold else "alone"
+    for hold, every in ((0, 0), (0.02, 0), (0.1, 0), (0.005, 0.1)):
+        process = follower(hold, every) if hold else None
+        beside = (f"beside a program that looks at the clipboard every {every * 1000:.0f} ms" if every else
+                  f"beside a program that has the clipboard open for {hold * 1000:.0f} ms after every change" if hold else "alone")
         for name, there, other in (("a line", typed, meant), ("two lines", typed.replace(" ", "\r\n", 1),
                                                              meant.replace(" ", "\r\n", 1))):
             right, longest, wrong = swaps(there, other, pauses)

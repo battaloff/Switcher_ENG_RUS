@@ -6,7 +6,8 @@ PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build.  Its switc
 «Сохранить»» is turned on the way it does it itself: two classes of Windows point at ``rustyfiles_dialog.dll`` beside it.
 Then two programs save a file: Notepad, whose window has a list of its own («Кодировка»), as CorelDRAW's has, and one
 that adds nothing.  The first must stay Windows' own window, with what Switcher's panel needs; the second is
-RustyFiles' own, and what can be learnt of it from outside is written down.
+RustyFiles' own, and what can be learnt of it from outside is written down.  Then the button README tells of is pressed
+there («Впредь открывать в окне самой Windows»): the program must get Windows' window, with the panel, then and later.
 
 Programs that run as administrator, as everything on CI does, get Windows' window whatever that switch says (COM leaves
 the user's own classes out for them): both are started with a user's rights.
@@ -34,13 +35,15 @@ lines: list[str] = []
 failed: list[str] = []
 
 SAVES = """
-whoami /groups | findstr Mandatory | Out-File -Encoding utf8 '{rights}'
+whoami /groups | findstr /C:"Mandatory Label" | Out-File -Encoding utf8 '{rights}'
 Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.SaveFileDialog
-$dialog.InitialDirectory = '{folder}'
-$dialog.FileName = 'макет.pdf'
-$dialog.Filter = 'PDF|*.pdf'
-"$($dialog.ShowDialog()) $($dialog.FileName)" | Out-File -Encoding utf8 '{answer}'
+foreach ($time in 1..3) {{
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.InitialDirectory = '{folder}'
+    $dialog.FileName = 'макет.pdf'
+    $dialog.Filter = 'PDF|*.pdf'
+    "$($dialog.ShowDialog()) $($dialog.FileName)" | Out-File -Append -Encoding utf8 '{answer}'
+}}
 """
 
 #: what another program is told of a window: the parts, with their numbers and texts
@@ -198,6 +201,17 @@ def main(program: Path) -> None:
             user32.keybd_event(press, 0, UP, 0)
         time.sleep(0.4)
 
+    def click(x: int, y: int) -> None:
+        user32.SetCursorPos(x, y)
+        time.sleep(0.5)
+        for what in (0x0002, 0x0004):                            # MOUSEEVENTF_LEFTDOWN, …UP
+            user32.mouse_event(what, 0, 0, 0, 0)
+            time.sleep(0.1)
+
+    def close(hwnd: int) -> None:
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        until(lambda: not user32.IsWindow(hwnd), 10)
+
     def in_front(hwnd: int) -> bool:
         for _ in range(5):
             if int(user32.GetForegroundWindow() or 0) == hwnd:
@@ -238,7 +252,7 @@ def main(program: Path) -> None:
             check(is_dialog(dialog) and win_events.looks_like_save(dialog) and dialogs.is_save_dialog(dialog),
                   "a save window with controls of the program's own stays Windows', and the panel is there")
             say(f"     its folder: {dialogs.folder(dialog)}")
-            user32.PostMessageW(dialog, 0x0010, 0, 0)
+            close(dialog)
         else:
             check(False, "Notepad's save window came up")
         time.sleep(1)
@@ -282,6 +296,30 @@ def main(program: Path) -> None:
             say(f"     … its button «Сохранить»: {parts(dialog, button='1')}")
             until(answer.exists, 10)
             say(f"     the program got: {answer.read_text(encoding='utf-8-sig').strip() if answer.exists() else None!r}")
+
+            # its button for Windows' window is the second of the lowest row (crates/rf-app/src/picker.rs)
+            until(lambda: not user32.IsWindow(dialog), 10)
+            found = until(lambda: windows(win_rustyfiles.is_rustyfiles), 30)
+            time.sleep(3)
+            at = {line.split()[1]: [int(number) for number in line.rsplit(" at ", 1)[1].split(",")]
+                  for line in (parts(found[0]) if found else [])}
+            check({"1", "1001"} <= set(at) and in_front(found[0]), "the program asks again, and it is RustyFiles' window again")
+            if {"1", "1001"} <= set(at):
+                (left, _, _, height), (_, top, _, high) = at["1001"], at["1"]
+                click(left + round((36 + 12 + 18) * height / 34), top + high // 2)     # each is 36 wide, with 12 between them
+                found = until(lambda: windows(is_dialog), 20)
+                time.sleep(1.5)
+                check(bool(found) and bool(dialogs.is_save_dialog(found[0])),
+                      "its second button gives Windows' window, and the panel is there")
+                say(f"     {describe(found[0]) if found else 'no window came'}")
+                for hwnd in found:
+                    close(hwnd)
+                found = until(lambda: windows(lambda hwnd: is_dialog(hwnd) or win_rustyfiles.is_rustyfiles(hwnd)), 20)
+                time.sleep(1.5)
+                check(bool(found) and bool(dialogs.is_save_dialog(found[0])), "… and from then on at once")
+                say(f"     {describe(found[0]) if found else 'no window came'}")
+                for hwnd in found:
+                    close(hwnd)
     finally:
         its_save_windows(False, library)
         for image in ("rustyfiles.exe", "notepad.exe"):
