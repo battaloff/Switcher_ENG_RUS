@@ -98,23 +98,29 @@ def find(typed: str, other: str, may_move: Callable[[], bool]) -> str:
     if where == "files" and win_explorer.is_explorer(hwnd):
         done = win_explorer.put_on(hwnd, typed, other, lambda: may_move() and _keyboard_in(hwnd) == "files")
         return "unread" if done is None else str(done)
-    names = _names_in_rustyfiles(hwnd) if where == "rustyfiles" else None
+    names = _names(hwnd, where)
     if names is None:
         return "unread"
     return "" if listsearch.meant(names, typed, other) is None else "retype"
 
 
-def _names_in_rustyfiles(hwnd: int) -> list[str] | None:
-    """What the folder open in a RustyFiles window has in it; None if it does not tell which that is."""
+def _names(hwnd: int, where: str) -> list[str] | None:
+    """What the folder open in a RustyFiles window or a file dialog has in it; None if it does not tell which that is."""
     from ..ctp import long_path
 
     try:
-        folder = rustyfiles.folder(win_rustyfiles.ask() or "{}", hwnd)
+        folder = None
+        if where == "rustyfiles":
+            folder = rustyfiles.folder(win_rustyfiles.ask() or "{}", hwnd)
+        elif where == "files" and class_name(hwnd) == "#32770":
+            from .win_savebar import WindowsSaveDialogs
+
+            folder = (WindowsSaveDialogs().folder(hwnd) or (None,))[0]
         if folder is None:
             return None
         with os.scandir(long_path(folder)) as entries:
             hidden = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM
             return [entry.name for entry in entries if not entry.stat(follow_symlinks=False).st_file_attributes & hidden]
     except (OSError, ValueError, rustyfiles.SwitchedOff) as exc:
-        log.info("the names in RustyFiles' list: %s", exc)
+        log.info("the names in a list (%s): %s", where, exc)
         return None

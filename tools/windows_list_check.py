@@ -114,8 +114,17 @@ def start_switcher() -> list[str]:
     backspace, type_text = app.backend.backspace, app.backend.type_text
     app.backend.backspace = lambda count: (sent.append(f"Backspace x{count}"), backspace(count))[1]
     app.backend.type_text = lambda text: (sent.append(repr(text)), type_text(text))[1]
-    press_keys = app.backend.press_keys
+    press_keys, find = app.backend.press_keys, app.backend.find_in_list
     app.backend.press_keys = lambda codes: (sent.append(f"keys {''.join(codes)}"), press_keys(codes))[1]
+
+    def look(typed, meant, may_move):
+        began = time.monotonic()
+        sent.append(f"{typed}|{meant}?")
+        found = find(typed, meant, may_move)
+        sent.append(f"{typed}: {found or 'nothing to do'}, {(time.monotonic() - began) * 1000:.0f} ms")
+        return found
+
+    app.backend.find_in_list = look
 
     class Told(logging.Handler):
         def emit(self, record):
@@ -134,7 +143,7 @@ def folders() -> Path:
     home = Path(tempfile.mkdtemp(prefix="orders-")).resolve()
     for name in ("AKVAREL     4 pl", "Zebra", "Абрикос", "Привет мир     2 pl"):
         (home / "inside" / name).mkdir(parents=True)
-    for name in ("Zebra.txt", "Привет файл.txt", "Другой.txt"):
+    for name in ("Zebra.txt", "Привет файл.txt", "Другой.txt", "AKVAREL.txt"):
         (home / "files").mkdir(exist_ok=True)
         (home / "files" / name).write_text("x", encoding="utf-8")
     return home
@@ -216,10 +225,10 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
         time.sleep(0.3)
     user.set_layout(EN_LAYOUT)
     sent.clear()
-    before = _keyboard_in(user.front())
+    before = _keyboard_in(user.front()), user.layout()
     user.types("ghbdtn")
     time.sleep(2.5)
-    say(f"     the dialog {user.title()!r}: the keyboard is in {before!r}, then in {_keyboard_in(user.front())!r}")
+    say(f"     the dialog {user.title()!r}: the keyboard is in {before}, then in {_keyboard_in(user.front()), user.layout()}")
     user.key(RETURN)                                             # opens the file the list is on
     until(answer.exists, 10)
     chosen = Path(answer.read_text(encoding="utf-8")).name if answer.exists() else "nothing was opened"

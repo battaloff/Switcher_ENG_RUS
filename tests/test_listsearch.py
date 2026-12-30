@@ -24,8 +24,8 @@ def on(s):
 
 def test_the_names_in_the_list_tell_the_layout():
     assert meant(DAY, "ghb", "при") == 3
-    assert meant(DAY, "фкм", "akv") == 0                    # no word of any dictionary
-    assert meant(DAY, "akv", "фкм") is None                 # Explorer finds it by itself
+    assert meant(DAY, "флм", "akv") == 0                    # no word of any dictionary
+    assert meant(DAY, "akv", "флм") is None                 # Explorer finds it by itself
     assert meant(DAY, "zzz", "яяя") is None                 # nobody has such a name
     assert meant([*DAY, "ghb 745"], "ghb", "при") is None   # what was typed is there
     assert meant([], "ghb", "при") is None
