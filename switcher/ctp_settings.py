@@ -73,8 +73,8 @@ class CrmPage:
         from .ctp_dialogs import DonePage
         from .gui import _autohide_scrollbar
 
-        self.page = window._page("Внести в CRM", "F9 на папке заказа в Проводнике: номер, как у F7, строка в CRM "
-                                                 "и перенос в «ГОТОВ». На папке из «ГОТОВ» или «НА МАШИНАХ» "
+        self.page = window._page("Внести в CRM", "F9 на папке заказа в Проводнике или RustyFiles: номер, как у F7, "
+                                                 "строка в CRM и перенос в «ГОТОВ». На папке из «ГОТОВ» или «НА МАШИНАХ» "
                                                  "F9 сверяет её с CRM и исправляет строку. Shift+F9 — только показать, что будет, "
                                                  "ничего не меняя.", scroll=False)
         fonts = window.fonts
@@ -90,7 +90,8 @@ class CrmPage:
         self.var_enabled = tk.BooleanVar(value=c.enabled)
         window._switch_row(card, self.var_enabled, "Вносить по клавише",
                            "Выключено — F9 ничего не вносит и остаётся обычной клавишей, а Shift+F9 показывает, что "
-                           "будет. Клавиши работают только в окне Проводника и когда задана основная папка CtP")
+                           "будет. Клавиши работают только в окне Проводника или RustyFiles и когда задана основная "
+                           "папка CtP")
         row = window._row(card, "Клавиша", "С Shift — показать, что будет")
         self.var_key = tk.StringVar(value=key_of(c.hotkey))
         ctk.CTkOptionMenu(row, values=KEYS, variable=self.var_key, width=110, font=fonts["body"]).pack(side="right")

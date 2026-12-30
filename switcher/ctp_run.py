@@ -38,9 +38,9 @@ def explorer_keys(settings) -> dict:
 
 
 def pick(paths: list[str] | None, is_folder: Callable[[str], bool], network_path: Callable[[str], str]) -> str:
-    """The one folder selected in Explorer (as a network path); Refusal otherwise."""
+    """The one folder selected in the file manager (as a network path); Refusal otherwise."""
     if paths is None:
-        raise Refusal("Не вижу выделенного в этом окне Проводника. Выделите папку заказа и нажмите ещё раз.")
+        raise Refusal("Не вижу, что выделено в этом окне. Выделите папку заказа и нажмите ещё раз.")
     if not paths:
         raise Refusal("Ничего не выделено. Выделите одну папку заказа.")
     if len(paths) > 1:

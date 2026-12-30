@@ -245,13 +245,14 @@ def selftest(report: str | None = None) -> int:
             ctp_settings,
             ctp_ui,
         )
-        from .platform import win_explorer
+        from .platform import win_explorer, win_rustyfiles
 
         assert _auth._have_cryptography, "PyMySQL without cryptography: no first login to MySQL 8"
         assert ctp_reader.client_words("Nova tara1 - x") == ("nova", "tara")
 
         selected = win_explorer.selected(0)
         assert ctp.plates_of("745-605_4+k_x_y.pdf") == 5
+        assert win_rustyfiles.pipe_name().startswith(r"\\.\pipe\rustyfiles-state-")
         return f"Проводник отвечает: {'да' if selected is None or isinstance(selected, list) else 'нет'}"
 
     if "app" in state:

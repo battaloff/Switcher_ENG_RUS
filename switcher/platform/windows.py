@@ -158,10 +158,10 @@ class WindowsBackend(BaseBackend):
         self.save_bar_keys: dict[tuple[frozenset, int], int] = {}
         self.save_bar_press = None
         self._save_bar_held: set[int] = set()
-        # «Внести в CRM» (ctp_ui.py): F9 / Shift+F9 work only in an Explorer window, like the shop's F8;
-        # anywhere else the key is the program's own
+        # «Внести в CRM» (ctp_ui.py): F9 / Shift+F9 work only in a window of Explorer (like the shop's F8) or of
+        # RustyFiles; anywhere else the key is the program's own
         self.explorer_keys: dict[tuple[frozenset, int], str] = {}   # (modifiers, key code) → action
-        self.explorer_press = None                                  # called with (action, Explorer window)
+        self.explorer_press = None                                  # called with (action, that window)
         self._explorer_held: set[int] = set()
         self._refresh_layouts()
 
@@ -358,8 +358,8 @@ class WindowsBackend(BaseBackend):
             return False
 
     def _explorer_key(self, down: bool, vk: int) -> bool:
-        """A hotkey of «Внести в CRM» pressed in an Explorer window (runs it); True: keep the key from
-        everyone else.  Never raises: an error in the hook would stop the keyboard listener."""
+        """A hotkey of «Внести в CRM» pressed in a window of Explorer or RustyFiles (runs it); True: keep the key
+        from everyone else.  Never raises: an error in the hook would stop the keyboard listener."""
         try:
             if not down:
                 if vk in self._explorer_held:
@@ -373,9 +373,10 @@ class WindowsBackend(BaseBackend):
             if action is None:
                 return False
             from .win_explorer import is_explorer
+            from .win_rustyfiles import is_rustyfiles
 
             hwnd = int(user32.GetForegroundWindow() or 0)
-            if not is_explorer(hwnd):
+            if not (is_explorer(hwnd) or is_rustyfiles(hwnd)):
                 return False
             if vk not in self._explorer_held:  # not again while the key repeats
                 self._explorer_held.add(vk)

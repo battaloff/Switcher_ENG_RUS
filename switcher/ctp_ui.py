@@ -1,7 +1,7 @@
-"""«Внести в CRM» on screen: F9 / Shift+F9 in Explorer, the answer windows and the tip at the cursor.
+"""«Внести в CRM» on screen: F9 / Shift+F9 in Explorer or RustyFiles, the answer windows and the tip at the cursor.
 
 The keyboard hook (platform/windows.py) calls ``press`` on a thread of its own when the key is
-pressed in an Explorer window; the work (reading the folder, the share, the CRM) runs there, and
+pressed in one of their windows; the work (reading the folder, the share, the CRM) runs there, and
 only showing the answer goes to the Tk thread (``Ui.call``).
 """
 
@@ -16,7 +16,7 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 
-from . import ctp_enter, ctp_number, ctp_run
+from . import ctp_enter, ctp_number, ctp_run, rustyfiles
 from .ctk import ctk
 from .ctp import LocalDisk, Refusal, locate, long_path
 from .ctp_crm import Crm
@@ -91,6 +91,12 @@ class CrmKeys:
             path = ctp_run.pick(p.selected(hwnd), p.is_folder, p.network_path)
             if action == "show":
                 plan = ctp_run.preview(path, settings, p.disk(), today=p.today(), reader=self.reader)
+        except rustyfiles.SwitchedOff as off:
+            log.info("CRM %s: RustyFiles does not tell what is selected: its switch is off", action)
+            program = off.program           # (the name «off» is gone once the block ends)
+            self.show_window(str(off), error=True, actions=[("Показать переключатель",
+                                                             lambda: p.show_the_switch(program))] if program else ())
+            return
         except Refusal as refusal:
             log.info("CRM %s: refused: %s (folder: %s)", action, refusal, path or "-")
             self.show_window(str(refusal), error=True)
@@ -308,14 +314,19 @@ def _in_done(path: str, settings) -> bool:
 
 
 class _ThisPc:
-    """Explorer and the share of this computer (Windows)."""
+    """The file managers and the share of this computer (Windows)."""
 
     def __init__(self):
-        from .platform import win_explorer
+        from .platform import win_explorer, win_rustyfiles
 
-        self.selected, self.is_folder = win_explorer.selected, win_explorer.is_folder
-        self.network_path = win_explorer.network_path
+        self.explorer, self.rustyfiles = win_explorer, win_rustyfiles
+        self.is_folder, self.network_path = win_explorer.is_folder, win_explorer.network_path
         self.renamed, self.changed = win_explorer.renamed, win_explorer.changed
+        self.show_the_switch = win_rustyfiles.show_the_switch
+
+    def selected(self, hwnd: int) -> list[str] | None:
+        """What is selected in the window the key was pressed in."""
+        return (self.rustyfiles if self.rustyfiles.is_rustyfiles(hwnd) else self.explorer).selected(hwnd)
 
     @staticmethod
     def disk():
@@ -339,7 +350,7 @@ class _ThisPc:
 
 
 def start_crm_keys(ui, app) -> CrmKeys | None:
-    """F9 / Shift+F9 in Explorer (Windows only)."""
+    """F9 / Shift+F9 in Explorer and RustyFiles (Windows only)."""
     if sys.platform != "win32":
         return None
     try:

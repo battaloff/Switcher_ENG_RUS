@@ -14,6 +14,7 @@ pytest.importorskip("customtkinter")
 from test_ctp import DAY, DAY_PATH
 from test_ctp_enter import FOLDER, NUMBERED, World
 
+from switcher import rustyfiles
 from switcher.ctp_enter import Choice
 from switcher.ctp_ui import CrmKeys
 
@@ -118,6 +119,24 @@ def test_shift_f9_says_first_that_f9_is_off():
     s = Screen(w)
     s.press("show")
     assert "выключена" not in s.windows[0][0] and s.windows[0][0].startswith("Папка:")
+
+
+def test_f9_in_rustyfiles_shows_the_switch_that_lets_it_see():
+    # RustyFiles tells other programs what is selected only when the user allows it, and this is off at first
+    program, opened = r"C:\Users\op\AppData\Local\rustyfiles\current\rustyfiles.exe", []
+
+    def off(hwnd):
+        raise rustyfiles.SwitchedOff(program)
+
+    w = World()
+    s = Screen(w)
+    s.selected, s.show_the_switch = off, opened.append
+    s.press()
+    text, error, actions = s.windows[0]
+    assert error and "Настройки → Система → Инструменты → «Разрешить скриптам получать список открытых папок»" in text
+    assert [label for label, _ in actions] == ["Показать переключатель"] and opened == []
+    actions[0][1]()
+    assert opened == [program] and w.form.posts == [] and FOLDER in w.day
 
 
 def test_f9_never_enters_without_reading_the_crm():
