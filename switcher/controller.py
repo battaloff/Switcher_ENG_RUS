@@ -127,6 +127,7 @@ class Controller:
         self._expansion: tuple[str, str] | None = None  # (typed, written) of the last snippet, for undo
         self._listed: listsearch.Name | None = None  # a name being typed into a list of files
         self._one_line = False  # the word is typed into a text of one line, which Tab and Enter leave (a rename box)
+        self._unseen = False  # the word goes on whose beginning was typed past us
         self._command_at = float("-inf")  # the last key that is neither a letter nor a space: Delete, F2, Enter, arrows…
         self._looks = 0  # how many times the backend was asked to look for one there…
         self._looking: tuple[int, float] | None = None  # …which of them it is at, and since when
@@ -178,6 +179,11 @@ class Controller:
         if ev.key == "foreign-input":
             # another program typed (an AutoHotkey hotstring or hotkey): the screen is not what was tracked
             self.reset("foreign-input")
+            return
+        if ev.key == "unseen-letter":
+            # the window gets it a moment later (savebar_early.py): what is left of its word is not a word to correct
+            self.reset("unseen-letter")
+            self._unseen = True
             return
         if ev.key == "save-dialog":
             # "Save As" opened: file names are mostly typed in English
@@ -277,6 +283,7 @@ class Controller:
         self.early_rejected = None
         self._expansion = None
         self._listed = None
+        self._unseen = False
         self._generation += 1
 
     # -- typing --------------------------------------------------------------
@@ -314,7 +321,7 @@ class Controller:
         if self._listed is not None:
             self._listed_goes_on()
         if self.cur is None:
-            self.cur = Token([], [], lang)
+            self.cur, self._unseen = Token([], [], lang, mixed=self._unseen), False
             if self.erased_prefix and self.erased_prefix[1] != lang:
                 self.cur.prefix_hint = self.erased_prefix
             self.erased_prefix = None
@@ -547,6 +554,7 @@ class Controller:
         self._typed_at = self._now
         self._generation += 1
         self._expansion = None
+        self._unseen = False
         ch = DELIMITERS[key]
         if self._listed is not None:
             if key == "space" and not self._listed.is_over(self._now) and self._in_a_list():

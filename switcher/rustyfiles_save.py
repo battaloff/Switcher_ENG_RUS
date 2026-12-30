@@ -40,7 +40,8 @@ NAME_BOX, SAVE = "1001", "1"                       # its parts, numbered as in W
 FOR_FOLDERS = {"папка", "folder", "klasör"}        # what its name box asks for when a folder is chosen, not a file
 LET_GO = 4.0                                       # seconds: Ctrl and Shift of the panel's own hotkey may be held so long
 OPENS, TYPED = 0.08, 0.08                          # the address box is there; what was typed is in it
-ANSWERS = 0.6                                      # … at most, when it is busy
+ANSWERS = 0.6                                      # … at most
+BUSY = 2.5                                         # … and so much longer while it answers nothing: it reads a slow folder
 ARRIVES = 2.0                                      # it looks at the disk itself for up to 1.5 s
 
 
@@ -138,13 +139,16 @@ class SaveWindow:
         self._in_name_box = False
         if not self._press("ctrl", "l"):
             return False
-        end = self._clock() + ANSWERS
         self._sleep(OPENS)
-        while not self.keys.in_a_text():
-            if self._clock() > end:
+        return self._comes_into_a_text(ANSWERS - OPENS) and self.keys.in_front()
+
+    def _comes_into_a_text(self, seconds: float) -> bool:
+        end = self._clock() + seconds
+        while not (there := self.keys.in_a_text()):
+            if self._clock() > (end if there is False else end + BUSY):
                 return False
             self._sleep(0.04)
-        return self.keys.in_front()
+        return True
 
     def _address(self) -> str | None:
         if not self._open_address_box():
@@ -211,19 +215,23 @@ class SaveWindow:
                 return True
         return False
 
-    def caret_to_start(self) -> None:
-        """The keyboard in the name box, the caret before the name (nothing selected)."""
+    def caret_to_start(self) -> bool:
+        """The keyboard in the name box, the caret before the name (nothing selected).  False: the user has gone elsewhere."""
         if not self.keys.in_front():
-            return
+            return False
         if not self._in_name_box:
             self._forget_clicks()
             self.keys.click_name_box()             # (on its picture before the text: the caret goes to the nearest letter)
-            for _ in range(12):
-                self._sleep(0.04)
-                if self.keys.in_a_text():
-                    break
-        if self.keys.in_a_text() and not self._user_clicked():      # (the user has gone elsewhere: theirs)
-            self._press("home")
+            self._sleep(0.04)
+        return self._comes_into_a_text(ANSWERS) and not self._user_clicked() and self._press("home")
+
+    def in_name_box(self) -> bool | None:
+        """The keyboard is there still, after ``caret_to_start`` (or in another text the user has clicked since); None: the
+        window is busy, or may not have come to a click yet."""
+        there = self.keys.in_a_text()
+        if self.keys.clicked():
+            there = None
+        return there if self.keys.in_front() else False
 
     def new_folder(self) -> bool:
         """Its own «Новая папка», with a box for the name: Ctrl+Shift+N, heard by its list alone."""

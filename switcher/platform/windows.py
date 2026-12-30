@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from ctypes import wintypes
 
 from ..layouts import EN, RU, Stroke
+from ..savebar_early import EarlyKeys, Key
 from .base import BaseBackend, numpad_key
 from .win_clipboard import Selection, System
 
@@ -83,7 +84,7 @@ OWN_INPUT = 0x53574348  # "SWCH"
 # hotkeys typing text, not the user.  Such keys are not the user's word, and they must not count
 # towards trusting injected input (TRUST_INJECTED_AFTER) either.
 AHK_INPUT = range(0xFFC3D44F - 2 - 100, 0xFFC3D44F + 1)
-WM_KEYDOWN, WM_SYSKEYDOWN = 0x0100, 0x0104
+WM_KEYDOWN, WM_SYSKEYDOWN, LLKHF_EXTENDED = 0x0100, 0x0104, 0x01
 _MODIFIER_VK_CODES = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
 _PRIMARY_LANG = {0x09: EN, 0x19: RU}
 # Windows' own tools that always run as administrator: nobody types text there, so no warning
@@ -161,6 +162,7 @@ class WindowsBackend(BaseBackend):
         self.save_bar_keys: dict[tuple[frozenset, int], int] = {}
         self.save_bar_press = None
         self._save_bar_held: set[int] = set()
+        self.save_bar_early: EarlyKeys | None = None  # Ctrl+V and Enter wait while one of its buttons is at work
         # «Внести в CRM» (ctp_ui.py): F9 / Shift+F9 work only in a window of Explorer (like the shop's F8) or of
         # RustyFiles; anywhere else the key is the program's own
         self.explorer_keys: dict[tuple[frozenset, int], str] = {}   # (modifiers, key code) → action
@@ -323,9 +325,10 @@ class WindowsBackend(BaseBackend):
         if (extra & 0xFFFFFFFF) in AHK_INPUT:
             if down and data.vkCode not in _MODIFIER_VK_CODES and not self._foreign:
                 self._foreign = True
-                self._foreign_input()
+                self._tell("foreign-input")
             return False
         if ((self.save_bar_dialog or self._save_bar_held) and self._save_bar_key(down, data.vkCode)
+                or self.save_bar_early and self.save_bar_early.busy and self._early_key(down, data)
                 or (self.explorer_keys or self._explorer_held) and self._explorer_key(down, data.vkCode)):
             listener = self._listeners[0] if self._listeners else None
             if listener is not None:
@@ -359,6 +362,22 @@ class WindowsBackend(BaseBackend):
             return True
         except Exception:
             log.exception("save bar hotkey failed")
+            return False
+
+    def _early_key(self, down: bool, data) -> bool:
+        """A key pressed while a button of that panel is at work (savebar_early.py); True: the window gets it later.
+        Never raises: an error in the hook would stop the keyboard listener."""
+        try:
+            key = Key(self._held_mods(), data.vkCode, data.scanCode, bool(data.flags & LLKHF_EXTENDED))
+            if not self.save_bar_early.keeps(down, key, int(user32.GetForegroundWindow() or 0)):
+                return False
+            if down:
+                self._tell("unseen-letter" if key.writes else "foreign-input")
+                if key.mods >= {"ctrl", "shift"}:
+                    threading.Thread(target=self._mask_modifiers, name="switcher-mask", daemon=True).start()
+            return True
+        except Exception:
+            log.exception("a key pressed too early")
             return False
 
     def _explorer_key(self, down: bool, vk: int) -> bool:
@@ -404,15 +423,16 @@ class WindowsBackend(BaseBackend):
         except Exception:
             log.debug("could not send the mask key", exc_info=True)
 
-    def _foreign_input(self) -> None:
+    def _tell(self, what: str) -> None:
+        """The controller: something is typed that it does not see."""
         from ..controller import KeyEvent
 
         sink = self._sink
         if sink:
             try:
-                sink(KeyEvent("press", "foreign-input", app=self.active_app(), time=time.monotonic()))
+                sink(KeyEvent("press", what, app=self.active_app(), time=time.monotonic()))
             except Exception:
-                log.exception("could not pass on foreign input")
+                log.exception("could not tell of %s", what)
 
     def start(self, sink) -> None:
         # (win_lists is asked at the first letter typed, which must not wait for it to load)

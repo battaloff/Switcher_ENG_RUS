@@ -587,6 +587,35 @@ def check_save_bar(app, dialog, user, Key, KeyCode, results):
           f"{not (pdf / 'PDF').exists()}")
     results.append(ok)
 
+    # Ctrl+V pressed while the button is at work still waits for it (savebar_early.py): up to 0.9.19 one of the two names got lost
+    for wait, held in ((0.0, False), (0.0, True), (0.1, False)):
+        win_savebar.set_text(Parts(dialog).file_edit, typed)
+        time.sleep(0.3)
+        pyperclip.copy("something older")
+        if held:                                           # Ctrl is kept down after the panel's own key
+            v = KeyCode.from_vk(0x56)
+            for key, down in ((Key.ctrl, 1), (Key.shift, 1), (two := KeyCode.from_vk(0x32), 1), (two, 0), (Key.shift, 0), (v, 1),
+                              (v, 0), (Key.ctrl, 0)):
+                (user.press if down else user.release)(key)
+        else:
+            hotkey("2")
+            time.sleep(wait)
+            user.press(Key.ctrl)
+            user.press(KeyCode.from_vk(0x56))
+            user.release(KeyCode.from_vk(0x56))
+            user.release(Key.ctrl)
+        deadline = time.time() + 6
+        while time.time() < deadline and file_name() == typed:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        there = file_name()
+        ok = there == f"{order.name} PANCH{typed}"
+        print(f"{'OK  ' if ok else 'FAIL'} Ctrl+V {wait} s after Ctrl+Shift+2{', Ctrl kept down' if held else ''}: the name is before "
+              f"the file's: {there!r}")
+        results.append(ok)
+    win_savebar.set_text(Parts(dialog).file_edit, typed)
+    time.sleep(0.3)
+
     # a button edited while the dialog is open, the way the settings page does it: shown at once
     import copy
 

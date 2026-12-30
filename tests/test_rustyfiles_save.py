@@ -28,6 +28,7 @@ class Window:
         self.front, self.held, self.click, self.deaf = True, 0.0, False, 0
         self.late, self.due = 0.0, None                    # it takes Ctrl+L so many seconds later
         self.mute = 0                                      # so often it does not tell the name in the name box
+        self.busy = 0.0                                    # till then it answers nothing and comes to no key
 
     # -- the clock
     def sleep(self, seconds):
@@ -65,7 +66,7 @@ class Window:
         self.focus = "list" if self.focus == "address" else self.focus
 
     def in_a_text(self):
-        return self.focus in ("name", "address")
+        return None if self.now < self.busy else self.focus in ("name", "address")
 
     def ask(self):
         """The user has pressed «Сохранить», and there is a file of that name: «… уже есть. Заменить?»"""
@@ -214,14 +215,14 @@ def test_a_click_at_the_last_moment():
     panel = its(window)
     window.happens["shift+tab"] = into("list")
     panel.folder()
-    panel.caret_to_start()
+    assert not panel.caret_to_start()
     assert window.pressed[-1] == "shift+tab" and window.focus == "list" and unharmed(window)
     window = Window()                                      # after our own click on the name box
     panel = its(window)
     panel.folder()
     assert panel.go_into(ORDER + r"\PDF")
-    right_after_look(2, into("list"))
-    panel.caret_to_start()
+    right_after_look(1, into("list"))
+    assert not panel.caret_to_start()
     assert window.pressed[-1] == "ctrl+enter" and window.focus == "list" and unharmed(window)
     window = Window()                                      # before it: ours brings the keyboard back
     panel = its(window)
@@ -241,6 +242,47 @@ def test_a_click_at_the_last_moment():
     right_after_look(3, into("question"))
     assert not panel.go_into(ORDER + r"\PDF", 0.3)
     assert "ctrl+enter" not in window.pressed and unharmed(window)
+
+
+def test_a_window_that_answers_nothing_for_a_while():
+    """It reads the files of a folder on a slow share: no answer is neither "the keyboard is elsewhere" nor "go on"."""
+    window = Window()
+    window.happens["ctrl+l"] = lambda: setattr(window, "busy", window.now + 1.5)
+    panel = its(window)
+    assert panel.folder() == (ORDER, "AKVAREL тест     4 pl") and 1.5 <= window.now < 2 and unharmed(window)
+    window.happens["ctrl+enter"] = lambda: setattr(window, "busy", window.now + 1.5)
+    assert panel.go_into(ORDER + r"\PDF") and panel.caret_to_start() is True
+    assert window.pressed[-1] == "home" and window.now > 3 and unharmed(window)
+    window = Window()
+    window.busy = 1000                                     # it hangs
+    panel = its(window)
+    assert panel.folder() is None and window.now < 8 and unharmed(window)
+    window.now = 0
+    assert panel.caret_to_start() is False and window.now < 5 and "home" not in window.pressed
+
+
+def test_where_the_keyboard_is_told_to_keys_that_wait():
+    """Ctrl+V and Enter pressed too early (savebar_early.py) come only into the name box."""
+    window = Window()
+    panel = its(window)
+    panel.folder()
+    assert panel.go_into(ORDER + r"\PDF") and panel.caret_to_start() is True and panel.in_name_box() is True
+    window.click = True                                    # it may be on its way into the list
+    assert panel.in_name_box() is None and panel.in_name_box() is True
+    in_a_text = window.in_a_text
+    window.in_a_text = lambda: (setattr(window, "click", True), in_a_text())[1]
+    assert panel.in_name_box() is None                     # … or be made while the window is asked
+    window.in_a_text, window.click = in_a_text, False
+    window.busy = window.now + 1
+    assert panel.in_name_box() is None
+    window.busy, window.focus = 0, "list"
+    assert panel.in_name_box() is False
+    window.focus, window.front = "name", False
+    assert panel.in_name_box() is False and panel.caret_to_start() is False
+    window.click = True                                    # (on that other window)
+    assert panel.in_name_box() is False
+    window.front, window.focus, window.busy = True, "question", 0
+    assert panel.caret_to_start() is False
 
 
 def test_a_disk_and_a_long_path_are_folders_too():
@@ -279,10 +321,10 @@ def test_keys_wait_until_the_hotkey_is_let_go():
 
 def test_no_key_goes_to_another_window():
     window = Window()
-    window.front = False
+    window.front, window.click_name_box = False, lambda: pytest.fail("a click into a window that is not in front")
     panel = its(window)
     assert panel.folder() is None and not panel.new_folder()
-    panel.caret_to_start()
+    assert panel.caret_to_start() is False
     assert not window.pressed
 
 

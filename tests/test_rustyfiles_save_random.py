@@ -1,6 +1,7 @@
 """The panel's buttons in the save window RustyFiles draws, pressed at random moments: the window hangs, the user clicks, types,
-saves, opens another folder, goes to another window and comes back.  Whatever happens, nothing is saved by itself, the question
-«… уже есть. Заменить?» gets no yes, no key goes to another window, and the file has the name the user has given it.
+saves, opens another folder, goes to another window and comes back, or does not wait for the button: Ctrl+V, Enter.  Whatever
+happens, nothing is saved by itself, the question «… уже есть. Заменить?» gets no yes, no key goes to another window, and the
+file has the name the user has given it, in the folder the button opens.
 
 It found a name lost up to the first build of 0.9.18: a hanging window took our click on the name box before Shift+Tab.
 
@@ -15,8 +16,10 @@ import time
 from test_rustyfiles_save import ORDER, Window, its
 
 from switcher import savebar
+from switcher.savebar_early import PASTE, VK_RETURN, EarlyKeys, Key
 
-DAY, PDF = ntpath.dirname(ORDER), ORDER + r"\PDF"
+DAY, PDF, DIALOG = ntpath.dirname(ORDER), ORDER + r"\PDF", 1
+LETTER, ENTER = Key(frozenset(), ord("Z")), Key(frozenset(), VK_RETURN)
 
 
 class Busy(Window):
@@ -31,15 +34,24 @@ class Busy(Window):
         self.gone = False                                  # the user has saved the file, the window is closed
         self.ours = self.clipboard
         self.asked, self.posted, self.keyboard = [], [], []
+        self.early = EarlyKeys(self.sleep, lambda: self.now)
+        self.first_name, self.pasted_at, self.entered = self.name, None, False
         self.hangs = []
         for _ in range(rng.choice((0, 0, 1, 1, 2, 3))):
             begins = rng.uniform(0, 1.2)
             self.hangs.append((begins, begins + rng.choice((0.02, 0.06, 0.15, 0.4, 0.8, 1.5)) * rng.uniform(0.5, 1.5)))
         clicks = [self.picks_a_file, self.clicks_the_name, self.clicks_beside, self.opens_pdf, self.goes_up, self.saves]
-        self.acts = []
-        for _ in range(rng.choice((0, 1, 1, 1, 2, 3))):
+        self.acts, self.in_a_hurry = [], rng.random() < 0.5            # (knows the way by heart)
+        self.interferes = rng.choice((0, 0, 1, 2) if self.in_a_hurry else (0, 1, 1, 1, 2, 3))
+        for _ in range(self.interferes):
             act = rng.choice([*clicks, self.clicks_the_name, self.types, self.types, None])
             self._at(rng.uniform(0, 1.5), self.goes_away if act is None else lambda act=act: self._user(act))
+        if self.in_a_hurry:
+            when = rng.uniform(0, 0.8)
+            if rng.random() < 0.8:
+                self._at(when, lambda: self._user(self.pastes))
+            if rng.random() < 0.6:
+                self._at(when + rng.uniform(0.05, 0.4), lambda: self._user(self.enters))
 
     # -- the clock
     def _at(self, when, act):
@@ -83,9 +95,18 @@ class Busy(Window):
 
     # -- the user
     def _user(self, act):
-        if self.front:
-            self.click = self.click or act != self.types   # (Windows knows of a click at once)
-            self._comes(self.keyboard, lambda: self.focus == "question" or act())
+        if not self.front:
+            return
+        key = {self.types: LETTER, self.pastes: PASTE, self.enters: ENTER}.get(act)
+        if key == PASTE:
+            self.pasted_at = self.now
+        self.entered = self.entered or key == ENTER
+        if key is None:
+            self.click = True                              # (Windows knows of it at once)
+        elif self.early.keeps(True, key, DIALOG):
+            self.early.keeps(False, key, DIALOG)
+            return
+        self._comes(self.keyboard, lambda: self.focus == "question" or act())
 
     def picks_a_file(self):
         self.focus, self.name = "list", self.rng.choice(self.files)
@@ -101,6 +122,19 @@ class Busy(Window):
         if self.focus in ("name", "address"):
             self._gets("z")
             self.right_name = self.name
+
+    def pastes(self):
+        if self.focus == "list":
+            self.name = self.told = self.clipboard         # in the place of the name
+        elif self.focus in ("name", "address"):
+            self._gets(self.clipboard)
+        self.right_name = self.name
+
+    def enters(self):
+        if self.focus == "address":
+            self._ctrl_enter()
+        elif self.focus in ("name", "list"):
+            self.saves()
 
     def opens_pdf(self):
         if self.at == ORDER:
@@ -128,9 +162,22 @@ class Busy(Window):
     def says_no(self):
         self._comes(self.keyboard, lambda: self.focus == "question" and setattr(self, "focus", "name"))
 
+    # -- what EarlyKeys does with it
+    def clipboard_rests(self):
+        self.sleep(self.rng.choice((0, 0.1, 0.3)))
+
+    def press_key(self, key):
+        assert self.front, "a key went to another window"
+
+        def comes():
+            assert self.focus == "name", f"an early key came into the {self.focus}"
+            {PASTE: self.pastes, ENTER: self.enters, LETTER: self.types}[key]()
+
+        self._comes(self.keyboard, comes)
+
     # -- what SaveWindow does with it
     def in_a_text(self):
-        return self._answers(0.1) and self.focus in ("name", "address", "new folder")
+        return self.focus in ("name", "address", "new folder") if self._answers(0.1) else None
 
     def let_go(self, seconds):
         self.sleep(self.held)
@@ -185,20 +232,34 @@ class Busy(Window):
             self.focus = "new folder"                      # the box for its name
 
 
+class Early:
+    """What EarlyKeys asks of the window."""
+
+    def __init__(self, window, panel):
+        self.clipboard_rests, self.let_go, self.press_key = window.clipboard_rests, window.let_go, window.press_key
+        self.in_name_box, self.file_name = lambda _: panel.in_name_box(), lambda _: window.file_name()
+
+
 def press_buttons(seed):
     """What SaveBarPanel does for «PANCH», «Копировать имя папки» without "PDF", and «Новая папка»."""
     rng = random.Random(seed)
     window, copied, folders = Busy(rng), None, 0
-    panel = its(window)
-    for _ in range(rng.choice((1, 1, 1, 2, 3))):
+    panel, buttons = its(window), rng.choice((1, 1, 1, 2, 3))
+    for _ in range(buttons):
         button = rng.choice(("PANCH", "PANCH", "PANCH", "name", "new folder"))
         if button == "new folder":
             folders += panel.new_folder()
-        elif found := panel.folder():
-            what = savebar.plan(*found, button == "PANCH")
-            window.clipboard = copied = f"{what.name} {button}"
-            if not what.go_to or panel.go_into(what.go_to):
-                panel.caret_to_start()
+        else:
+            work, opens, failed_at = window.early.begin(DIALOG), window.at, None
+            if found := panel.folder():
+                what = savebar.plan(*found, button == "PANCH")
+                window.clipboard = copied = f"{what.name} {button}"
+                opens = what.go_to or opens
+                if (not what.go_to or panel.go_into(what.go_to)) and panel.caret_to_start():
+                    window.early.give(work, Early(window, panel), DIALOG)
+                    failed_at = window.now
+            window.early.end(work)
+            failed_at = None if failed_at else window.now
         window.sleep(rng.choice((0, 0.01, 0.3)))
     window.sleep(10)                                       # what is late comes now
     assert not window.saved, f"seed {seed}: saved by itself, {window.saved}"
@@ -206,6 +267,14 @@ def press_buttons(seed):
     assert len(window.made) <= folders, f"seed {seed}: {len(window.made)} folders made, {folders} asked for"
     if not window.hangs:                                   # (one that hangs may copy the path after we have given it up)
         assert window.clipboard == (copied or "было"), f"seed {seed}: the clipboard has {window.clipboard}"
+    if window.in_a_hurry and not window.interferes and buttons == 1 and button != "new folder":
+        if failed_at is None:                              # both keys have waited for the button, or came after it
+            name = (copied if window.pasted_at is not None else "") + window.first_name
+            assert window.name == name, f"seed {seed}: the name is {window.name}, not {name}"
+            assert window.gone == (window.entered and not (name in window.files and opens == PDF)), f"seed {seed}: saved?"
+            assert not window.gone or window.at == opens, f"seed {seed}: saved in {window.at}, not in {opens}"
+        elif window.pasted_at is not None and window.pasted_at < failed_at:
+            assert not window.gone and window.name == window.first_name, f"seed {seed}: the button failed, and {window.name}"
 
 
 def test_random_moments():

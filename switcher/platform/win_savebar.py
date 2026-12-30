@@ -18,6 +18,8 @@ import uuid
 from ctypes import wintypes
 
 from ..savebar import Geometry, Rect, folder_from_address, ink_end, plan, settled_ink
+from ..savebar_early import Key
+from .win_clipboard import BUSY_SECONDS, LOOK_SECONDS, System
 from .win_events import has_file_browser, looks_like_save
 
 log = logging.getLogger(__name__)
@@ -91,6 +93,7 @@ WM_GETTEXT, WM_SETTEXT, WM_NEXTDLGCTL = 0x000D, 0x000C, 0x0028
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 EM_GETSEL, EM_SETSEL = 0x00B0, 0x00B1
 VK_RETURN, VK_ESCAPE, VK_MENU, VK_CONTROL, VK_D, VK_L, VK_LBUTTON = 0x0D, 0x1B, 0x12, 0x11, 0x44, 0x4C, 0x01
+VK_SHIFT = 0x10
 MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, both Win keys
 CB_SHOWDROPDOWN = 0x014F
 TB_BUTTONCOUNT, TB_GETITEMRECT = 0x0418, 0x041D
@@ -102,6 +105,8 @@ MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE = 0x1000, 0x2000, 0x8000, 0
 # the user's Russian Windows it does nothing (their log), so a click on the bar comes first.
 ADDRESS_WAYS = ("click", "Ctrl+L", "Alt+D")
 KEYUP, UNICODE = 0x0002, 0x0004  # SendInput: a key let go; a character rather than a key
+EXTENDED = 0x0001  # … one of the arrows, Home, Delete… that is not on the numpad
+LOOKED_AT = 0.3  # seconds after a change of the clipboard: Explorer and Windows' history of it have had their look
 SMTO_ABORTIFHUNG = 0x0002
 FILE_NAME_BOX = 1148  # cmb13: the file name box of a file dialog
 GWL_EXSTYLE = -20
@@ -164,14 +169,18 @@ def _rect(hwnd) -> Rect:
     return r.left, r.top, r.right, r.bottom
 
 
-def get_text(hwnd, size: int = 2048) -> str:
-    """A control's text, also in another program; never waits on a program that hangs."""
+def ask_text(hwnd, size: int = 2048) -> str | None:
+    """A control's text, also in another program; None: it has not answered (one that hangs is not waited for)."""
     buf = ctypes.create_unicode_buffer(size)
     result = ctypes.c_size_t()
     if not user32.SendMessageTimeoutW(hwnd, WM_GETTEXT, size, ctypes.addressof(buf), SMTO_ABORTIFHUNG, 500,
                                       ctypes.byref(result)):
-        return ""
+        return None
     return buf.value
+
+
+def get_text(hwnd) -> str:
+    return ask_text(hwnd) or ""
 
 
 def send_message(hwnd, message: int, wparam: int, lparam: int) -> int:
@@ -430,6 +439,8 @@ class WindowsSaveDialogs:
         self._ink: dict[int, int] = {}  # dialog → where its «Новая папка» ends, from the row's left
         self.last_route = ""  # how go_into opened the folder last (for the log and the Windows check)
         self.address_key = ""  # how the address bar was opened last: one of ADDRESS_WAYS ("" — it was not)
+        self._clipboard = System(str)
+        self._copied = 0, 0.0  # the number Windows gave to the clipboard with the name in it, and when that was
 
     def geometry(self, hwnd: int, measure: bool = True) -> Geometry | None:
         if not user32.IsWindowVisible(hwnd) or not user32.IsWindowEnabled(hwnd):
@@ -690,11 +701,11 @@ class WindowsSaveDialogs:
         for start in range(0, len(events), 200):
             WindowsBackend._send(events[start:start + 200])
 
-    def caret_to_start(self, hwnd: int) -> None:
+    def caret_to_start(self, hwnd: int) -> bool:
         """The keyboard in the file name box, the caret before the name (nothing selected)."""
         edit = Parts(hwnd).file_edit
         if edit is None:
-            return
+            return False
         self.give_keyboard(hwnd, edit)  # (the dialog may select the whole name when the box gets the keyboard)
         user32.PostMessageW(edit, EM_SETSEL, 0, 0)
         time.sleep(0.25)
@@ -705,6 +716,7 @@ class WindowsSaveDialogs:
             start, end = selection.value & 0xFFFF, (selection.value >> 16) & 0xFFFF
             if start != end:
                 user32.PostMessageW(edit, EM_SETSEL, 0, 0)
+        return True
 
     def new_folder(self, hwnd: int) -> bool:
         """The dialog's own «Новая папка» (Ctrl+Shift+N in its list of files): it makes the folder and
@@ -731,6 +743,45 @@ class WindowsSaveDialogs:
         import pyperclip
 
         pyperclip.copy(text)
+        self._copied = self._clipboard.number(), time.monotonic()
+
+    # -- keys pressed too early (savebar_early.py) ---------------------------------------------
+
+    def clipboard_rests(self) -> None:
+        """Ctrl+V does nothing while a program that follows the clipboard looks at what has just been copied
+        (win_clipboard.py): wait until they all have."""
+        number, at = self._copied
+        since = time.monotonic() - at if self._clipboard.number() == number else 0.0
+        time.sleep(max(0.0, LOOKED_AT - since))
+        end = time.monotonic() + BUSY_SECONDS
+        while (self._clipboard.is_open() or not self._clipboard.free()) and time.monotonic() < end:
+            time.sleep(LOOK_SECONDS)
+
+    def let_go(self, seconds: float) -> bool:
+        return self._keys_released(seconds)
+
+    def in_name_box(self, hwnd: int) -> bool | None:
+        """The keyboard is there; None: the dialog is busy, or may not have come to a click yet."""
+        edit = Parts(hwnd).file_edit
+        there = None if edit and ask_text(edit) is None else edit is not None and self.focused(hwnd) == edit
+        if user32.GetAsyncKeyState(VK_LBUTTON) & 0x8001:
+            there = None
+        return there if self._in_front(hwnd) else False
+
+    def file_name(self, hwnd: int) -> str | None:
+        """What is in its box; None: the dialog is busy."""
+        edit = Parts(hwnd).file_edit
+        return None if edit is None else ask_text(edit)
+
+    @staticmethod
+    def press_key(key: Key) -> None:
+        """As the user has pressed it, tagged as Switcher's own: the hook lets it through."""
+        from .windows import WindowsBackend
+
+        mods = [{"ctrl": VK_CONTROL, "shift": VK_SHIFT}[mod] for mod in sorted(key.mods)]
+        flags = EXTENDED if key.extended else 0
+        WindowsBackend._send([*((mod, 0, 0) for mod in mods), (key.vk, key.scan, flags), (key.vk, key.scan, flags | KEYUP),
+                              *((mod, 0, KEYUP) for mod in reversed(mods))])
 
     # -- the panel's own window ----------------------------------------------------------------
 

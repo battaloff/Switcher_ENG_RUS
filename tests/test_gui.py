@@ -543,6 +543,7 @@ class FakeDialogs:
         self.folders = {77: (r"\\srv\f\2026\НОЯБРЬ\2,11,26\готов\Заказ   (id_1)", "Заказ   (id_1)")}
         self.copied, self.made, self.went, self.shown, self.carets = [], [], [], {}, []
         self.new_folders, self.subs, self.folder_made = [], {"PDF"}, True
+        self.name, self.pressed = "maket.pdf", []          # what is in the file name box; keys given to the dialog
         self.fail = None
 
     def foreground(self):
@@ -598,6 +599,24 @@ class FakeDialogs:
 
     def caret_to_start(self, hwnd):
         self.carets.append(hwnd)
+        return True
+
+    def clipboard_rests(self):
+        pass
+
+    def let_go(self, seconds):
+        return True
+
+    def in_name_box(self, hwnd):
+        return self.front == hwnd
+
+    def file_name(self, hwnd):
+        return self.name
+
+    def press_key(self, key):
+        self.pressed.append((key, len(self.carets)))
+        if key.pastes:
+            self.name = self.copied[-1] + self.name
 
     def prepare(self, window):
         window.update_idletasks()
@@ -956,6 +975,51 @@ def test_the_word_typed_before_a_hotkey_of_the_panel_is_forgotten(bar, make_scre
     user.text = ""                                         # (what is before the caret)
     user.keys("ghbdtn ")
     assert user.text == "привет "
+
+
+def test_ctrl_v_and_enter_right_after_a_button_of_the_panel(bar):
+    """They wait until the caret is before the file name; when "PDF" is not open, they are forgotten."""
+    from switcher.savebar_early import PASTE, VK_RETURN, Key
+
+    dialogs, opens, enter = bar.dialogs, bar.dialogs.go_into, Key(frozenset(), VK_RETURN)
+    dialogs.front = bar.app_.backend.save_bar_dialog = 77
+    bar.update()
+
+    def press(button, does_it):
+        def go_into(hwnd, folder):
+            assert bar.early.keeps(True, PASTE, 77) and bar.early.keeps(True, enter, 77)
+            assert bar.early.keeps(False, PASTE, 77) and bar.early.keeps(False, enter, 77)
+            return does_it and opens(hwnd, folder)
+
+        dialogs.go_into = go_into
+        button()
+        for thread in threading.enumerate():
+            if thread.name == "switcher-save-bar":
+                thread.join(10)
+
+    press(lambda: bar.press_hotkey(1), False)
+    assert not dialogs.pressed and "окно сохранения в неё не перешло" in bar.app_.notes[-1]
+    press(lambda: bar.press(1), True)
+    assert dialogs.pressed == [(PASTE, 1), (enter, 1)] and dialogs.name == "Заказ   (id_1) PANCHmaket.pdf"
+    assert not bar.early.keeps(True, PASTE, 77)
+
+
+def test_a_new_folder_button_keeps_no_keys(bar):
+    """They are for the name of the new folder."""
+    from switcher.savebar import new_folder_button
+    from switcher.savebar_early import PASTE
+
+    kept = []
+    bar.dialogs.front = bar.app_.backend.save_bar_dialog = 77
+    bar.app_.config.save_bar.buttons.append(new_folder_button().to_dict())
+    bar.update()
+    makes = bar.dialogs.new_folder
+    bar.dialogs.new_folder = lambda hwnd: kept.append(bar.early.keeps(True, PASTE, 77)) or makes(hwnd)
+    bar.press_hotkey(len(bar.buttons) - 1)
+    for thread in threading.enumerate():
+        if thread.name == "switcher-save-bar":
+            thread.join(10)
+    assert kept == [False] and bar.dialogs.new_folders == [77]
 
 
 def test_the_save_bar_page(window):

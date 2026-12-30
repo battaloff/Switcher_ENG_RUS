@@ -831,6 +831,21 @@ def test_text_typed_by_autohotkey_is_not_taken_for_the_word(make_screen):
     assert s.text == "ghbby the way привет "
 
 
+def test_a_word_begun_past_us_is_left_alone(make_screen):
+    """Its first letters were kept for a moment (savebar_early.py) and are on the screen now: the rest is not a word."""
+    s = make_screen(layout=EN)
+    s.text = "vf"
+    s._event("press", "unseen-letter")
+    s.keys("rtn ")
+    assert s.text == "vfrtn "
+    s.keys("vfrtn ")
+    assert s.text == "vfrtn макет "
+    s.text = ""
+    s._event("press", "unseen-letter")
+    s.keys(" vfrtn ")                                      # the word ended there
+    assert s.text == " макет "
+
+
 def test_only_at_the_start_of_a_word(make_screen):
     s = make_screen(snippet_config(), layout=EN)
     s.keys("1015 20150 ")

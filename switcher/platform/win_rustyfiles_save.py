@@ -130,8 +130,9 @@ class Keys:
     def set_file_name(self, text: str) -> None:
         _asker.do(lambda automation: automation.set_value(self.hwnd, NAME_BOX, text))
 
-    def in_a_text(self) -> bool:
-        return win_lists._takes_text(self.hwnd) is True
+    def in_a_text(self) -> bool | None:
+        """None: it is busy."""
+        return win_lists._takes_text(self.hwnd)
 
     @staticmethod
     def clicked() -> bool:
@@ -209,12 +210,17 @@ class SaveDialogs(WindowsSaveDialogs):
         its = self._its(hwnd)
         return its.go_into(folder, timeout) if its else super().go_into(hwnd, folder, timeout)
 
-    def caret_to_start(self, hwnd: int) -> None:
+    def caret_to_start(self, hwnd: int) -> bool:
         its = self._its(hwnd)
-        if its:
-            its.caret_to_start()
-        else:
-            super().caret_to_start(hwnd)
+        return its.caret_to_start() if its else super().caret_to_start(hwnd)
+
+    def in_name_box(self, hwnd: int) -> bool | None:
+        its = self._its(hwnd)
+        return its.in_name_box() if its else super().in_name_box(hwnd)
+
+    def file_name(self, hwnd: int) -> str | None:
+        its = self._its(hwnd)
+        return its.keys.file_name() if its else super().file_name(hwnd)
 
     def new_folder(self, hwnd: int) -> bool:
         its = self._its(hwnd)

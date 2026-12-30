@@ -26,6 +26,7 @@ on:
       - "switcher/platform/win_clipboard.py"
       - "switcher/rustyfiles_save.py"
       - "switcher/savebar.py"
+      - "switcher/savebar_early.py"
       - "switcher/savebar_ui.py"
 
 permissions:
@@ -72,7 +73,7 @@ jobs:
       - name: Save windows of other programs
         if: matrix.check == 'save windows'
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 14
         run: python tools/windows_rustyfiles_save_check.py "$env:RUNNER_TEMP\rf\current\rustyfiles.exe" "$env:RUNNER_TEMP\save"
       - name: "Picture: the panel over the file name"
         if: (success() || failure()) && matrix.check == 'save windows' && matrix.windows == 'windows-latest'

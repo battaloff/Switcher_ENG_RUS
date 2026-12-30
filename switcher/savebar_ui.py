@@ -25,6 +25,7 @@ from .savebar import (
     shown_buttons,
     text_on,
 )
+from .savebar_early import EarlyKeys
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +82,7 @@ class SaveBarPanel:
         self.gap_points: list[int] = []   # the middle of each gap between buttons, from the panel's left
         self._see_through = ""
         self._work = threading.Lock()
+        self.early = EarlyKeys()          # Ctrl+V and Enter pressed while a button is at work
         self.tip: tk.Toplevel | None = None
         self.tip_hwnd = 0
         self._failed_at = 0.0
@@ -91,6 +93,7 @@ class SaveBarPanel:
     def start(self) -> None:
         backend = self.app.backend
         backend.save_bar_press = self.press_hotkey  # called by the keyboard hook
+        backend.save_bar_early = self.early         # asked by it
         self._create_window()  # now, not when a dialog opens: showing a window may disturb the focus
         self.root.after(self.POLL_MS, self._tick)
 
@@ -315,18 +318,23 @@ class SaveBarPanel:
         buttons = self.buttons
         if not dialog or not 0 <= index < len(buttons):
             return
+        # (at once: the user's Ctrl+V may be the next key; in a new folder nothing but its name is typed)
+        work = self.early.begin(dialog) if buttons[index].action != NEW_FOLDER else None
         # the caret will be somewhere else, as after a click: what is typed there is a word of its own
         self.app.post(lambda: self.app.controller.reset("save-bar"))
-        threading.Thread(target=self.run, args=(buttons[index], dialog), name="switcher-save-bar",
+        threading.Thread(target=self.run, args=(buttons[index], dialog, work), name="switcher-save-bar",
                          daemon=True).start()
 
-    def run(self, button: Button, dialog: int) -> str | None:
+    def run(self, button: Button, dialog: int, work: object = None) -> str | None:
         """Copy what the button makes of the dialog's folder; then make "PDF" there and open it.
-        Returns what was copied (None: nothing)."""
-        with self.system.turn(dialog):
-            return self._run(button, dialog)
+        Returns what was copied (None: nothing).  ``work``: what the keys pressed meanwhile wait for."""
+        try:
+            with self.system.turn(dialog):
+                return self._run(button, dialog, work)
+        finally:
+            self.early.end(work)
 
-    def _run(self, button: Button, dialog: int) -> str | None:
+    def _run(self, button: Button, dialog: int, work: object) -> str | None:
         config = self.app.config.save_bar
         notify = self.app.backend.notify
         try:
@@ -356,9 +364,11 @@ class SaveBarPanel:
                         return text
                 finally:
                     self._work.release()
-            self.system.caret_to_start(dialog)  # the name is typed or pasted in front of the file name
+            is_there = self.system.caret_to_start(dialog)  # the name is typed or pasted in front of the file name
             if config.notifications:
                 notify(f"Скопировано: {text}")
+            if is_there and work is not None:
+                self.early.give(work, self.system, dialog)
             return text
         except Exception as exc:
             log.exception("save bar button failed")

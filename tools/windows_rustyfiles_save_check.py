@@ -7,9 +7,9 @@ PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build.  Its switc
 «Сохранить»» is turned on the way it does it itself: two classes of Windows point at ``rustyfiles_dialog.dll`` beside it.
 The whole Switcher runs, and another program asks for a file's name again and again.  A user with a mouse and a keyboard
 presses the panel's buttons and its hotkeys (in the Russian layout too, after a click in the list, in "PDF" already, while
-RustyFiles hangs now and then), pastes what was copied and presses «Сохранить»: the program must get the file it asked
-for, by that name, in "PDF", and never a file nobody saved.  Windows that open a file or choose a folder, and RustyFiles'
-ordinary ones, have no panel.
+RustyFiles hangs now and then), pastes what was copied and presses «Сохранить», or does not wait for the button: Ctrl+V and
+Enter at once.  The program must get the file it asked for, by that name, in "PDF", and never a file nobody saved.  Windows
+that open a file or choose a folder, and RustyFiles' ordinary ones, have no panel.
 
 Then what README tells of: a program whose window has controls of its own (Notepad's «Кодировка», as CorelDRAW has) keeps
 Windows' window, and RustyFiles' button «Впредь открывать в окне самой Windows» gives it to any other; the panel is there.
@@ -20,6 +20,7 @@ the user's own classes out for them): the other programs are started with a user
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import os
@@ -431,9 +432,7 @@ class Check:
         """A click on «Сохранить»; what the program got."""
         left, top, right, bottom = self.seen(dialog).save
         self.user.click((left + right) // 2, (top + bottom) // 2)
-        until(self.answer.exists, 8)
-        time.sleep(0.2)
-        return self.answer.read_text(encoding="utf-8") if self.answer.exists() else "nothing"
+        return self.answered()
 
     def picture(self, name: str, dialog: int) -> None:
         from PIL import ImageGrab
@@ -462,8 +461,8 @@ class Check:
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
                      self.a_new_folder, self.a_folder_not_named_yet, self.a_file_picked_in_the_list, self.in_a_hurry,
-                     self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs, self.without_the_count,
-                     self.windows_own, self.in_a_hurry_in_windows_own):
+                     self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs, self.hangs_in_a_hurry,
+                     self.without_the_count, self.windows_own, self.in_a_hurry_in_windows_own):
             try:
                 part()
             except Exception as exc:
@@ -644,42 +643,63 @@ class Check:
         check(got == rf"OK {folder}\PDF\{OTHER} PANCH{FIRST}", f"a file picked in the list (the window told {told!r}): {got!r}")
 
     def in_a_hurry(self, windows_own: bool = False) -> None:
-        """Ctrl+V right after the hotkey, while the button is at work still: where does the name go?"""
+        """Ctrl+V right after the hotkey, and Enter right after it: they wait until the button has done its work
+        (savebar_early.py).  Up to 0.9.19 the name went into the place of the file's, into the address box, or nowhere."""
         import pyperclip
 
-        from switcher import savebar
+        window, where = ("Windows' window", {"is_there": self.is_any_dialog}) if windows_own else ("RustyFiles", {})
+        right, wrong, told = f"{ORDER} PANCH{NAME}", [], []
+        for wait in ("Ctrl held", 0.0, 0.05, 0.1, 0.2, 0.3, 0.5):
+            for saves in (False, True):
+                dialog = self.ask("save", self.order, **where)
+                self.panel_is_on(dialog)
+                if not windows_own:
+                    self.click_in_the_list(dialog)
+                time.sleep(0.3)
+                pyperclip.copy("старое")
+                self.hurries(wait, saves)
+                if saves:
+                    there, meant = self.answered(), rf"OK {self.order}\PDF\{right}"
+                else:
+                    time.sleep(0.5)
+                    there = (self.windows_name(dialog), self.windows_folder(dialog)) if windows_own else (
+                        self.name_in_the_box(dialog), self.title(dialog))
+                    meant = (right, "PDF")
+                told.append(f"{wait}{' + Enter' if saves else ''}: {'right' if there == meant else there!r}")
+                if there != meant:
+                    wrong.append(told[-1])
+                if self.user.user32.IsWindow(dialog):
+                    self.user.close(dialog)
+        lines[:] = [line for line in lines if line.startswith("FAIL")]           # (an annotation has room for the answer alone)
+        check(not wrong, f"{window}: Ctrl+V after the hotkey: {'; '.join(told)}")
 
-        keybd_event, told, right = self.user.user32.keybd_event, [], f"{ORDER} PANCH{NAME}"
-        where = {"is_there": self.is_any_dialog} if windows_own else {}
-        for wait in ("Ctrl held", 0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4):
-            dialog = self.ask("save", self.order, **where)
-            self.panel_is_on(dialog)
-            if not windows_own:
-                self.click_in_the_list(dialog)
-            time.sleep(0.3)
-            pyperclip.copy("старое")
-            if isinstance(wait, str):
-                for code, up in ((CONTROL, 0), (SHIFT, 0), (0x32, 0), (0x32, 2), (SHIFT, 2), (0x56, 0), (0x56, 2), (CONTROL, 2)):
-                    keybd_event(code, 0, up, 0)
-                    time.sleep(0.03)
-            else:
-                self.user.key("2", CONTROL, SHIFT)               # (it takes 0.07 s more after the keys are let go)
-                time.sleep(wait)
-                self.user.key("V", CONTROL)
-            self.idle()
-            time.sleep(0.5)
-            if windows_own:
-                found = self.panel.system.folder(dialog)
-                there, folder = self.windows_name(dialog), found and savebar.plan(*found, True).name
-            else:
-                there, folder = self.name_in_the_box(dialog), self.title(dialog)
-            told.append(f"{wait}: {'right' if there == right else repr(there)} in {folder!r}")
-            self.user.close(dialog)
-        lines.clear()                                            # (an annotation has room for the answer alone)
-        say(f"     Ctrl+V after the hotkey, {'Windows' if windows_own else 'RustyFiles'}: {'; '.join(told)}")
+    def hurries(self, wait: float | str, saves: bool) -> None:
+        """Ctrl+Shift+2, Ctrl+V so many seconds later (or with Ctrl kept down), and Enter."""
+        keybd_event = self.user.user32.keybd_event
+        if isinstance(wait, str):
+            for code, up in ((CONTROL, 0), (SHIFT, 0), (0x32, 0), (0x32, 2), (SHIFT, 2), (0x56, 0), (0x56, 2), (CONTROL, 2)):
+                keybd_event(code, 0, up, 0)
+                time.sleep(0.03)
+        else:
+            self.user.key("2", CONTROL, SHIFT)                   # (it takes 0.07 s more after the keys are let go)
+            time.sleep(wait)
+            self.user.key("V", CONTROL)
+        if saves:
+            self.user.key(ENTER)
+        self.idle()
+
+    def answered(self) -> str:
+        """What the program got."""
+        until(self.answer.exists, 8)
+        time.sleep(0.2)
+        return self.answer.read_text(encoding="utf-8") if self.answer.exists() else "nothing"
 
     def in_a_hurry_in_windows_own(self) -> None:
         self.in_a_hurry(windows_own=True)
+
+    def windows_folder(self, dialog: int) -> str:
+        found = self.panel.system.folder(dialog)
+        return Path(found[0]).name if found else ""
 
     def windows_name(self, dialog: int) -> str:
         from switcher.platform.win_savebar import Parts, get_text
@@ -821,18 +841,15 @@ class Check:
             check(not self.panel.dialog and not win_rustyfiles_save.is_for_a_program(own[0]), "… has no panel")
             self.user.close(own[0])
 
-    def hangs(self) -> None:
-        """RustyFiles stops for a while now and then, at any moment of a button's work: keys and questions wait then."""
-        from switcher.platform import win_rustyfiles, win_rustyfiles_save
+    @contextlib.contextmanager
+    def stopped_now_and_then(self, dialog: int, rnd: random.Random):
+        """RustyFiles hangs, at any moment of a button's work: keys and questions wait then."""
+        from switcher.platform import win_rustyfiles_save
 
         kernel32, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
         kernel32.OpenProcess.restype = wintypes.HANDLE
-        ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
-        dialog, over, stops = self.ask("save", self.order), threading.Event(), []
-        self.panel_is_on(dialog)
-        process = kernel32.OpenProcess(0x0800, False, win_rustyfiles_save._process(dialog))
-        seed = random.randrange(10**6)
-        rnd = random.Random(seed)
+        kernel32.CloseHandle.argtypes = ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
+        process, over, stops = kernel32.OpenProcess(0x0800, False, win_rustyfiles_save._process(dialog)), threading.Event(), []
 
         def stop_now_and_then() -> None:
             while not over.is_set():
@@ -842,10 +859,25 @@ class Check:
                 ntdll.NtResumeProcess(process)
                 stops.append(1)
 
-        times, wrong, refused = [], [], 0
         thread = threading.Thread(target=stop_now_and_then, daemon=True)
         thread.start()
         try:
+            yield stops
+        finally:
+            over.set()
+            thread.join(3)
+            ntdll.NtResumeProcess(process)
+            kernel32.CloseHandle(process)
+
+    def hangs(self) -> None:
+        from switcher.platform import win_rustyfiles
+
+        dialog = self.ask("save", self.order)
+        self.panel_is_on(dialog)
+        seed = random.randrange(10**6)
+        rnd = random.Random(seed)
+        times, wrong, refused = [], [], 0
+        with self.stopped_now_and_then(dialog, rnd) as stops:
             texts = [" PANCH", " PANCH + ЗАГИБ", " ОБЖИГ"]
             for turn in range(10):
                 if self.title(dialog) == "PDF":
@@ -864,10 +896,6 @@ class Check:
                     break
                 if (there != ORDER + texts[index - 1] or shown != "PDF") and len(self.said) == before:
                     wrong.append(f"turn {turn}: {there!r}, {self.title(dialog)!r}, and nothing said")
-        finally:
-            over.set()
-            thread.join(3)
-            ntdll.NtResumeProcess(process)
         check(not wrong, f"RustyFiles stopped {len(stops)} times (seed {seed}), a button took "
                          f"{', '.join(f'{took:.1f}' for took in times)} s, {refused} said it did not work: {wrong or 'nothing wrong'}")
         say(f"     said: {self.said}")
@@ -875,6 +903,29 @@ class Check:
         if win_rustyfiles.is_rustyfiles(dialog):
             got = self.save(dialog)
             check(got.startswith(f"OK {self.order}") and got.endswith(NAME), f"the name is still there: {got!r}")
+
+    def hangs_in_a_hurry(self) -> None:
+        """… and the user does not wait: the file is saved in "PDF" under both names, or not at all."""
+        seed = random.randrange(10**6)
+        rnd, told, wrong, right = random.Random(seed), [], [], rf"OK {self.order}\PDF\{ORDER} PANCH{NAME}"
+        for _ in range(8):
+            dialog = self.ask("save", self.order)
+            self.panel_is_on(dialog)
+            self.click_in_the_list(dialog)
+            time.sleep(0.3)
+            wait = round(rnd.uniform(0, 0.4), 2)
+            with self.stopped_now_and_then(dialog, rnd):
+                began = time.monotonic()
+                self.hurries(wait, saves=True)
+                took = time.monotonic() - began
+            there = self.answered()
+            told.append(f"{wait}: {'right' if there == right else repr(there)} in {took:.1f} s")
+            if there != right and (there != "nothing" or self.name_in_the_box(dialog) not in (NAME, f"{ORDER} PANCH{NAME}")):
+                wrong.append(told[-1])
+            if self.user.user32.IsWindow(dialog):
+                self.user.close(dialog)
+        lines[:] = [line for line in lines if line.startswith("FAIL") or "early" in line or "WARN" in line]
+        check(not wrong, f"RustyFiles stops now and then (seed {seed}), Ctrl+V and Enter at once: {'; '.join(told)}")
 
     def windows_own(self) -> None:
         """A program with controls of its own in that window, and a program the user has given Windows' window back."""
