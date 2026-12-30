@@ -84,6 +84,7 @@ def main(rustyfiles: str) -> None:
     user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
     for layout in ("00000419", "00000409"):
         user32.LoadKeyboardLayoutW(layout, 0)
+    os.environ["SWITCHER_ACCEPT_INJECTED"] = "1"             # the keys of this trial are injected
     app = App(config)
     backspace, typed = app.backend.backspace, app.backend.type_text
     app.backend.backspace = lambda count: (sent.append(f"Backspace x{count}"), backspace(count))[1]

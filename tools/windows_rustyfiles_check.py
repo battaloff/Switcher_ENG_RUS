@@ -13,6 +13,7 @@ download must not hold a release up (.github/workflows/rustyfiles.yml).
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import subprocess
 import sys
@@ -69,6 +70,10 @@ def check(right: bool, what: str) -> None:
         failed.append(what)
 
 
+def names(paths) -> list[str] | None:
+    return [Path(path).name for path in paths] if isinstance(paths, list) else paths
+
+
 def until(true, seconds: float, step: float = 0.1):
     deadline = time.monotonic() + seconds
     while not (found := true()) and time.monotonic() < deadline:
@@ -94,7 +99,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
     out.mkdir(parents=True, exist_ok=True)
     home = Path(tempfile.mkdtemp(prefix="orders-")).resolve()    # (TEMP can be a short name: RUNNER~1)
     day = home / "CtP" / "2026" / "ДЕКАБРЬ" / "30,12,26"
-    akvarel, acme = day / "AKVAREL тест     4 pl", day / "ACME box, 2 шт"
+    akvarel, acme = day / "AKVAREL тест     4 pl", day / "ACME [box], {2} шт"      # (signs that JSON uses too)
     for order in (akvarel, acme):
         (order / "PDF").mkdir(parents=True)
         (order / "PDF" / "745-605_4_acme_box.pdf").write_bytes(b"%PDF-1.4\n")
@@ -144,6 +149,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         return False
 
     pressed: list[tuple[str, object]] = []
+    took: list[float] = []
     this_pc = _ThisPc()
 
     def press(action: str, hwnd: int) -> None:
@@ -152,8 +158,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
             what: object = this_pc.selected(hwnd)
         except rustyfiles.SwitchedOff as off:
             what = off
-        say(f"     {action}: {'switched off' if isinstance(what, Exception) else what} "
-            f"in {(time.monotonic() - began) * 1000:.0f} ms")
+        took.append(time.monotonic() - began)
         pressed.append((action, what))
 
     backend = create_backend(Keyboard("pc"))
@@ -199,10 +204,12 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         time.sleep(1)
         check(f9()[1] == [str(acme)], "F9 sees the other folder")
 
-        renamed = day / "ACME box, 2 шт     3 pl"
+        renamed = day / f"{acme.name}     3 pl"
         acme.rename(renamed)                                     # as any program does it
         time.sleep(1.5)
-        say(f"     renamed by a program, it answers: {win_rustyfiles.ask()}")
+        for window in json.loads(win_rustyfiles.ask() or "{}").get("windows", []):
+            tab = window["tabs"][window["active_tab"]]
+            say(f"     renamed by a program: selected {names(tab['selection'])}, the cursor on {names([tab['cursor'] or ''])}")
         picture("3 renamed")
         check(f9()[1] in ([], [str(renamed)]), "after that F9 sees it, or that nothing is selected")
 
@@ -227,18 +234,20 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
             check(bool(until(told, 40)), f"the script is ready in {time.monotonic() - began:.1f} s")
             for where, order in (("on this disk", akvarel), ("on a network share", shared)):
                 check(in_front(show(order)), f"RustyFiles is in front, {where}")
-                right, signed = 0, order.with_name(f"{order.name}     7 pl")
+                right, signed, times = 0, order.with_name(f"{order.name}     7 pl"), []
                 for press_no in range(PRESSES):
-                    before = len(told())
+                    before, began = len(told()), time.monotonic()
                     key(F8)
-                    until(lambda before=before: len(told()) > before, 10)
+                    until(lambda before=before: len(told()) > before, 30, 0.02)
+                    times.append(time.monotonic() - began)
                     now = order if press_no % 2 else signed
                     seen = f9()[1]
                     right += now.is_dir() and seen == [str(now)]
                     if seen != [str(now)]:
-                        say(f"     press {press_no + 1}: {told()[before:]}, F9 sees {seen}")
+                        say(f"     press {press_no + 1}: the script {told()[before:]}, F9 sees {names(seen)}")
                 check(right == PRESSES, f"F8 renames the folder and F9 right after it sees the new one, {where}: "
-                                        f"{right} of {PRESSES}")
+                                        f"{right} of {PRESSES}; the first F8 took {times[0]:.2f} s, the longest {max(times):.2f} s")
+                check(times[0] < 1.5, f"the first F8 does not keep anyone waiting, {where}")
             picture("4 after F8")
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
@@ -251,17 +260,15 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         backend.stop()
         subprocess.run(["net", "share", f"orders{os.getpid()}", "/delete", "/y"], capture_output=True, check=False)
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
+        say(f"     {len(took)} answers, the longest {max(took, default=0) * 1000:.0f} ms (switched off: it waits 0.4 s)")
         say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
-        if os.environ.get("GITHUB_ACTIONS") == "true":           # (only 10 annotations of a kind are kept: all in one)
-            text = "\n".join(lines).replace("%", "%25").replace("\n", "%0A")[:30000]
+        if os.environ.get("GITHUB_ACTIONS") == "true":           # (10 annotations of a kind, 4 KB each, are kept)
+            text = "\n".join(lines).replace("%", "%25").replace("\n", "%0A")
             print(f"::{'error' if failed else 'notice'} title=RustyFiles::{text}", flush=True)
 
 
 if __name__ == "__main__":
-    # temporary: two trials instead of the check (the second time)
-    for trial in (("windows_f8_trial.py", sys.argv[1], sys.argv[3]), ("windows_list_typing.py", sys.argv[1])):
-        subprocess.run([sys.executable, str(ROOT / "tools" / trial[0]), *trial[1:]], check=False)
-    sys.exit()
     threading.excepthook = lambda what: check(False, f"the check itself: {what.exc_type.__name__}: {what.exc_value}")
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), *sys.argv[3:4])
+    subprocess.run([sys.executable, str(ROOT / "tools" / "windows_list_typing.py"), sys.argv[1]], check=False)   # temporary
     sys.exit(1 if failed else 0)

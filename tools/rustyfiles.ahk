@@ -31,7 +31,6 @@ SelectAgainInRustyFiles(hwnd, path) {
 
 ; Что выделено на открытой вкладке окна hwnd: пути через `n; «off» — не разрешено, «?» — не ответила.  cursor: строка с курсором.
 RustyFilesTab(hwnd, ByRef cursor := "") {
-    static page := ""
     cursor := ""
     EnvGet, user, USERNAME
     StringLower, user, user
@@ -51,18 +50,53 @@ RustyFilesTab(hwnd, ByRef cursor := "") {
     while (size < most && DllCall("ReadFile", "Ptr", pipe, "Ptr", &buffer + size, "UInt", most - size, "UInt*", got, "Ptr", 0) && got)
         size += got
     DllCall("CloseHandle", "Ptr", pipe)
-    answer := StrGet(&buffer, size, "UTF-8")
-    if InStr(answer, """enabled"":false")
+    if (size = most)                                 ; тысячи выделенных файлов: ответ не поместился
+        return "?"
+    answer := StrGet(&buffer, size, "UTF-8"), at := 1
+    state := RustyFilesJson(answer, at)
+    if (state.HasKey("enabled") && !state.enabled)
         return "off"
-    if !page {                                       ; JSON разбирает сам Windows
-        page := ComObjCreate("htmlfile")
-        page.write("<meta http-equiv='X-UA-Compatible' content='IE=9'>")
-        page.parentWindow.execScript("function tab(text, hwnd) { var w = JSON.parse(text).windows || [], i;"
-            . " for (i = 0; i < w.length; i++) if (w[i].hwnd == hwnd) return w[i].tabs[w[i].active_tab]; }"
-            . " function selected(text, hwnd) { var t = tab(text, hwnd);"
-            . " return t && !t.selection_unavailable ? t.selection.join('\n') : '?'; }"
-            . " function cursor(text, hwnd) { var t = tab(text, hwnd); return t && t.cursor || ''; }")
+    for number, window in state.windows {
+        if (window.hwnd != hwnd + 0)
+            continue
+        tab := window.tabs[window.active_tab + 1]    ; у них счёт с нуля
+        if (!IsObject(tab) || tab.selection_unavailable)
+            return "?"
+        cursor := tab.cursor, paths := ""
+        for number, path in tab.selection
+            paths .= (number > 1 ? "`n" : "") . path
+        return paths
     }
-    cursor := page.parentWindow.cursor(answer, "" . (hwnd + 0))
-    return page.parentWindow.selected(answer, "" . (hwnd + 0))
+    return "?"
+}
+
+; Разбор JSON с места at: {…} и […] — объекты (списки с 1), true — 1, false и null — пусто.
+; Не ComObjCreate("htmlfile"): в первый раз после запуска Windows он думает несколько секунд.
+RustyFilesJson(ByRef text, ByRef at) {
+    at := RegExMatch(text, "\S", sign, at)
+    if (sign = "{" || sign = "[") {
+        value := {}, number := 0, last := sign = "{" ? "}" : "]", at += 1
+        while (at := RegExMatch(text, "[^\s,:]", sign, at)) {
+            if (sign = last) {
+                at += 1
+                break
+            }
+            key := last = "}" ? RustyFilesJson(text, at) : ++number
+            at := RegExMatch(text, "[^\s:]", sign, at)
+            value[key] := RustyFilesJson(text, at)
+        }
+        return value
+    }
+    if (sign != """") {
+        at := RegExMatch(text, "[^\s,\]}]+", word, at) + StrLen(word)
+        return word = "true" ? 1 : word = "false" || word = "null" ? "" : word
+    }
+    at := RegExMatch(text, "s)""((?:[^""\\]++|\\.)*+)""", string, at) + StrLen(string)
+    if !InStr(string1, "\")
+        return string1
+    slash := Chr(1), string1 := StrReplace(string1, "\\", slash)
+    while RegExMatch(string1, "\\u([0-9a-fA-F]{4})", code)
+        string1 := StrReplace(string1, code, Chr("0x" . code1))
+    string1 := StrReplace(StrReplace(StrReplace(string1, "\""", """"), "\/", "/"), "\t", A_Tab)
+    return StrReplace(StrReplace(StrReplace(string1, "\n", "`n"), "\r", "`r"), slash, "\")
 }
