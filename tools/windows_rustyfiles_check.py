@@ -226,36 +226,30 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
             source.write_text(F8_SCRIPT.replace("{log}", str(log))
                               + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
 
-            busy: list[float] = []
-
-            def told() -> list[str]:
-                while True:
-                    try:
-                        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-                    except PermissionError:                      # the script is writing it at this very moment
-                        busy.append(time.monotonic())
-                        time.sleep(0.01)
+            def written() -> int:
+                """Bytes in its log.  Not read while waiting: opened by both at once, it lost a line."""
+                return log.stat().st_size if log.exists() else 0
 
             began = time.monotonic()
             script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
-            check(bool(until(told, 40)), f"the script is ready in {time.monotonic() - began:.1f} s")
+            check(bool(until(written, 40)), f"the script is ready in {time.monotonic() - began:.1f} s")
             for where, order in (("on this disk", akvarel), ("on a network share", shared)):
                 check(in_front(show(order)), f"RustyFiles is in front, {where}")
                 right, signed, times = 0, order.with_name(f"{order.name}     7 pl"), []
                 for press_no in range(PRESSES):
-                    before, began = len(told()), time.monotonic()
+                    before, began = written(), time.monotonic()
                     key(F8)
-                    until(lambda before=before: len(told()) > before, 30, 0.02)
+                    until(lambda before=before: written() > before, 30, 0.02)
                     times.append(time.monotonic() - began)
                     now = order if press_no % 2 else signed
                     seen = f9()[1]
                     right += now.is_dir() and seen == [str(now)]
                     if seen != [str(now)]:
-                        say(f"     press {press_no + 1}: the script {told()[before:]}, F9 sees {names(seen)}")
+                        told = log.read_text(encoding="utf-8").splitlines()[-1]
+                        say(f"     press {press_no + 1}: the script says {told!r}, F9 sees {names(seen)}")
                 check(right == PRESSES, f"F8 renames the folder and F9 right after it sees the new one, {where}: "
                                         f"{right} of {PRESSES}; the first F8 took {times[0]:.2f} s, the longest {max(times):.2f} s")
-                check(times[0] < 1.5, f"the first F8 does not keep anyone waiting, {where}")
-            say(f"     the script was writing its log when it was read: {len(busy)} times")
+                check(max(times) < 3, f"F8 does not keep anyone waiting, {where}")
             picture("4 after F8")
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
