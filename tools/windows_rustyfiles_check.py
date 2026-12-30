@@ -5,9 +5,9 @@
 PROGRAM is ``current\\rustyfiles.exe`` of an unpacked portable build (github.com/gelenmedya/rustyfiles/releases): that
 one keeps its settings beside itself.  Its switch for scripts is off at first: F9, pressed as a key, must say so and its
 button must open the switch; the switch is clicked, and from then on F9 and Shift+F9 must see the selected order folder
-(made-up names).  With AutoHotkey v1 a script like the shop's F8 (tools/rustyfiles.ahk) renames the folder, and F9 must
-see it right after.  Pictures go to OUT_DIR.  Not a step of the build: another project's download must not hold a
-release up.
+(made-up names), on a network share too.  With AutoHotkey v1 a script like the shop's F8 (tools/rustyfiles.ahk) renames
+the folder, and F9 must see it right after.  Pictures go to OUT_DIR.  Not a step of the build: another project's
+download must not hold a release up (.github/workflows/rustyfiles.yml).
 """
 
 from __future__ import annotations
@@ -40,12 +40,12 @@ F8_SCRIPT = """#NoEnv
 F8::
 hwnd := WinExist("A")
 path := SelectedInRustyFiles(hwnd, why)
-FileAppend, F8: %path%|%why%`n, {log}, UTF-8-RAW
+FileAppend, F8 %path%|%why%`n, {log}, UTF-8-RAW
 if (path = "")
     return
 FileMoveDir, %path%, %path%     7 pl, R
 again := SelectAgainInRustyFiles(hwnd, path . "     7 pl")
-FileAppend, selected again: %again%`n, {log}, UTF-8-RAW
+FileAppend, again %again%`n, {log}, UTF-8-RAW
 return
 #IfWinActive
 """
@@ -87,7 +87,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.keybd_event.argtypes = (ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t)
     out.mkdir(parents=True, exist_ok=True)
-    home = Path(tempfile.mkdtemp(prefix="orders-"))
+    home = Path(tempfile.mkdtemp(prefix="orders-")).resolve()    # (TEMP can be a short name: RUNNER~1)
     day = home / "CtP" / "2026" / "ДЕКАБРЬ" / "30,12,26"
     akvarel, acme = day / "AKVAREL тест     4 pl", day / "ACME box, 2 шт"
     for order in (akvarel, acme):
@@ -187,8 +187,7 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         check(bool(until(win_rustyfiles.ask, 5)), "a click on the switch, and RustyFiles answers")
         picture("2 the switch is on")
 
-        hwnd = show(akvarel)
-        in_front(hwnd)
+        in_front(show(akvarel))
         for shift, action in ((False, "enter"), (True, "show")):
             check(f9(shift) == (action, [str(akvarel)]), f"{'Shift+' if shift else ''}F9 sees the selected folder")
         key(UP, EXTENDED)
@@ -202,31 +201,41 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
         picture("3 renamed")
         check(f9()[1] in ([], [str(renamed)]), "after that F9 sees it, or that nothing is selected")
 
+        share = f"orders{os.getpid()}"
+        made = subprocess.run(["net", "share", f"{share}={home}", f"/grant:{os.environ['USERNAME']},full"],
+                              capture_output=True, text=True, check=False)
+        say(f"     a share: {(made.stdout or made.stderr).strip()}")
+        shared = Path(rf"\\localhost\{share}") / renamed.relative_to(home)
+        in_front(show(shared))
+        check(f9()[1] == [str(shared)], "F9 sees a folder on a network share")
+
         if autohotkey:
             log, source = home / "f8.txt", home / "f8.ahk"
             source.write_text(F8_SCRIPT.replace("{log}", str(log))
                               + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
             script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
             time.sleep(1.5)
-            hwnd = show(akvarel)
-            in_front(hwnd)
-            key(F8)
-            told = until(lambda: "again" in (log.read_text(encoding="utf-8") if log.exists() else ""), 10)
-            after = day / f"{akvarel.name}     7 pl"
-            say(f"     the script: {log.read_text(encoding='utf-8') if log.exists() else 'silent'!r}")
-            check(bool(told) and after.is_dir(), "a script on F8 sees the folder and renames it")
+            for where, order in (("on this disk", akvarel), ("on a network share", shared)):
+                in_front(show(order))
+                log.unlink(missing_ok=True)
+                key(F8)
+                until(lambda: log.exists() and "again" in log.read_text(encoding="utf-8"), 10)
+                say(f"     the script: {log.read_text(encoding='utf-8') if log.exists() else 'silent'!r}")
+                after = order.with_name(f"{order.name}     7 pl")
+                check(after.is_dir(), f"a script on F8 sees the folder and renames it, {where}")
+                check(f9()[1] == [str(after)], f"F9 right after F8 sees the renamed folder, {where}")
             picture("4 after F8")
-            check(f9()[1] == [str(after)], "F9 right after F8 sees the renamed folder")
+            renamed = renamed.with_name(f"{renamed.name}     7 pl")
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
         until(lambda: not windows(), 10)
-        hwnd = show(renamed)
-        in_front(hwnd)
+        in_front(show(renamed))
         check(f9()[1] == [str(renamed)], "RustyFiles started again: its switch is still on, F9 sees the folder")
     finally:
         if script:
             script.kill()
         backend.stop()
+        subprocess.run(["net", "share", f"orders{os.getpid()}", "/delete", "/y"], capture_output=True, check=False)
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
         say(f"{'FAIL' if failed else 'ok  '} failed: {failed or 'nothing'}")
         if os.environ.get("GITHUB_ACTIONS") == "true":           # (only 10 annotations of a kind are kept: all in one)
