@@ -461,8 +461,8 @@ class Check:
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
                      self.a_new_folder, self.a_folder_not_named_yet, self.a_file_picked_in_the_list, self.in_a_hurry,
-                     self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs, self.hangs_in_a_hurry,
-                     self.without_the_count, self.windows_own, self.in_a_hurry_in_windows_own):
+                     self.enter_twice, self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs,
+                     self.hangs_in_a_hurry, self.without_the_count, self.windows_own, self.in_a_hurry_in_windows_own):
             try:
                 part()
             except Exception as exc:
@@ -664,7 +664,7 @@ class Check:
                     time.sleep(0.5)
                     there = (self.windows_name(dialog), self.windows_folder(dialog)) if windows_own else (
                         self.name_in_the_box(dialog), self.title(dialog))
-                    meant = (right, "PDF")
+                    meant = (right.removesuffix(".pdf") if windows_own else right, "PDF")      # (Windows does not show the type)
                 told.append(f"{wait}{' + Enter' if saves else ''}: {'right' if there == meant else there!r}")
                 if there != meant:
                     wrong.append(told[-1])
@@ -672,6 +672,33 @@ class Check:
                     self.user.close(dialog)
         lines[:] = [line for line in lines if line.startswith("FAIL")]           # (an annotation has room for the answer alone)
         check(not wrong, f"{window}: Ctrl+V after the hotkey: {'; '.join(told)}")
+
+    def enter_twice(self) -> None:
+        """The first one waits for the button and brings up «… уже есть. Заменить?»: a second one, pressed because nothing seemed
+        to happen, must not be the yes to it.  One pressed a second later is."""
+        there, told, wrong = self.order / "PDF" / f"{ORDER} PANCH{NAME}", [], []
+        there.parent.mkdir(exist_ok=True)
+        there.write_text("the client's", encoding="utf-8")
+        for wait in (0.0, 0.3, 0.8):
+            dialog = self.ask("save", self.order)
+            self.panel_is_on(dialog)
+            time.sleep(0.3)
+            self.hurries(0.0, saves=True)
+            time.sleep(wait)
+            self.user.key(ENTER)
+            time.sleep(0.8)
+            early = self.answer.exists()
+            time.sleep(0.5)
+            self.user.key(ENTER)
+            got = self.answered()
+            told.append(f"{wait}: {'the program got it unasked' if early else 'the question is open'}, then {got!r}")
+            if early or got != f"OK {there}":
+                wrong.append(told[-1])
+            if self.user.user32.IsWindow(dialog):
+                self.user.close(dialog)
+        lines[:] = [line for line in lines if line.startswith("FAIL")]
+        check(not wrong, f"Enter twice after the hotkey, and once more: {'; '.join(told)}")
+        there.unlink()
 
     def hurries(self, wait: float | str, saves: bool) -> None:
         """Ctrl+Shift+2, Ctrl+V so many seconds later (or with Ctrl kept down), and Enter."""

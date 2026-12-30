@@ -223,16 +223,30 @@ def typed_name() -> str:
     return get_text(int(info.hwndFocus or 0))
 
 
+def box_for_the_name(user: User, sent: list[str], where: str, letters: str) -> str:
+    """The letters find the folder, F2 opens the box.  Once there was a window of Explorer's own with a button instead (CI,
+    30.12.2026): it is told of and closed, and the same is done again."""
+    for _ in range(3):
+        sent.clear()
+        user.types(letters)
+        time.sleep(0.5)
+        user.key(F2)
+        time.sleep(1)
+        box = text_box()
+        if box.endswith("one line: True"):                       # (RustyFiles draws its own: no Edit there)
+            break
+        say(f"     {where}: F2 after {letters!r} opened no box: {box}, in front {user.title()!r}; sent {sent}")
+        user.key(ESCAPE)
+        time.sleep(1)
+    sent.clear()
+    return box
+
+
 def rename(user: User, sent: list[str], where: str, inside: Path) -> None:
     """The rename box of the same window is a text: the word is typed again in the other layout there."""
     before = names(inside)
     user.set_layout(EN_LAYOUT)
-    user.types("zebra")
-    time.sleep(0.5)
-    user.key(F2)
-    time.sleep(1)
-    sent.clear()
-    box = text_box()
+    box = box_for_the_name(user, sent, where, "zebra")
     user.types("yjdsq")                                          # «новый»
     time.sleep(0.7)
     typed, now = typed_name(), text_box()
@@ -248,12 +262,7 @@ def next_name(user: User, sent: list[str], where: str, inside: Path) -> None:
     """Tab in a rename box goes on to the name of the next file: the correction of the last word must not go there."""
     before = names(inside)
     user.set_layout(EN_LAYOUT)
-    user.types("akvarel")
-    time.sleep(0.5)
-    user.key(F2)
-    time.sleep(1)
-    sent.clear()
-    box = text_box()
+    box = box_for_the_name(user, sent, where, "akvarel")
     user.types("yt")                                             # «не»: too short to be known before it is over
     user.key(TAB)
     time.sleep(1.5)

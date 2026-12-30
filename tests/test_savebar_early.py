@@ -19,6 +19,7 @@ from switcher.savebar_early import (
 
 COPIED, DIALOG, OTHER = "Заказ PANCH ", 7, 8
 CTRL_V, ENTER, ESC = Key(frozenset({"ctrl"}), VK_V), Key(frozenset(), VK_RETURN), Key(frozenset(), VK_ESCAPE)
+F5 = Key(frozenset(), 0x74)
 
 
 class Dialog:
@@ -48,9 +49,16 @@ class Dialog:
     def types(self, text):
         self.press(*(Key(frozenset(), ord(letter)) for letter in text))
 
+    def is_over(self):
+        """A second later the keyboard is the window's, and nobody is asked any more."""
+        self.sleep(LATE + 0.1)
+        self.press(F5)
+        assert self.elsewhere.pop() == F5
+        return not self.early.busy
+
     # -- the window
     def comes(self, key):
-        if not self.caret_is_there or key.vk == VK_ESCAPE:
+        if not self.caret_is_there or key in (ESC, F5):
             self.elsewhere.append(key)
         elif key.vk == VK_RETURN:
             self.saved.append(self.name)
@@ -105,10 +113,9 @@ def dialog():
 def test_the_name_goes_before_the_file_name_and_then_enter_saves(dialog):
     dialog.works(CTRL_V, ENTER)
     assert dialog.saved == [COPIED + "maket.pdf"]
-    assert not dialog.elsewhere
-    dialog.press(CTRL_V)                                   # the button is done: a key like any other
-    assert dialog.name == COPIED * 2 + "maket.pdf"
-    assert not dialog.early.busy
+    assert not dialog.elsewhere and dialog.is_over()
+    dialog.press(CTRL_V, ENTER)                            # the button is done: keys like any other
+    assert dialog.saved == [COPIED + "maket.pdf", COPIED * 2 + "maket.pdf"]
 
 
 @pytest.mark.parametrize("pasted", [
@@ -126,16 +133,16 @@ def test_enter_alone_waits_too(dialog):
 
 
 def test_other_keys_go_their_way(dialog):
-    alt_tab, f5, letter = Key(frozenset({"alt"}), 0x09), Key(frozenset(), 0x74), Key(frozenset(), ord("Q"))
-    dialog.works(letter, alt_tab, f5)
-    assert dialog.elsewhere == [letter, alt_tab, f5] and dialog.name == "maket.pdf"
+    alt_tab, letter = Key(frozenset({"alt"}), 0x09), Key(frozenset(), ord("Q"))
+    dialog.works(letter, alt_tab, F5)
+    assert dialog.elsewhere == [letter, alt_tab, F5] and dialog.name == "maket.pdf"
 
 
 def test_what_is_pressed_after_ctrl_v_comes_after_it(dialog):
-    alt_tab, f5, win = Key(frozenset({"alt"}), 0x09), Key(frozenset(), 0x74), Key(frozenset({"cmd"}), ord("D"))
-    dialog.works(CTRL_V, Key(frozenset(), VK_BACK), alt_tab, f5, win, Key(frozenset(), ord("2")), ENTER)
+    alt_tab, win = Key(frozenset({"alt"}), 0x09), Key(frozenset({"cmd"}), ord("D"))
+    dialog.works(CTRL_V, Key(frozenset(), VK_BACK), alt_tab, F5, win, Key(frozenset(), ord("2")), ENTER)
     assert dialog.saved == [COPIED[:-1] + "maket.pdf2"]
-    assert dialog.elsewhere == [alt_tab, f5, win]          # not keys of a text
+    assert dialog.elsewhere == [alt_tab, F5, win]          # not keys of a text
 
 
 def test_twice_is_once(dialog):
@@ -143,6 +150,26 @@ def test_twice_is_once(dialog):
     dialog.works(CTRL_V, CTRL_V, ENTER, ENTER, CTRL_V)
     assert dialog.saved == [COPIED + "maket.pdf"]
     assert dialog.name == COPIED + "maket.pdf"
+
+
+def test_twice_is_once_when_the_first_has_just_come_too(dialog):
+    """The user has not seen it yet, nor the question «… уже есть. Заменить?» Enter has brought up."""
+    dialog.works(CTRL_V)
+    dialog.sleep(0.3)
+    dialog.press(CTRL_V, Key(frozenset(), VK_V), ENTER)    # (the letter V is another key)
+    assert dialog.saved == [COPIED + "maket.pdfV"] and not dialog.elsewhere
+    dialog.name = "maket.pdf"
+    dialog.works(CTRL_V, ENTER)
+    dialog.press(ENTER, ENTER)
+    dialog.sleep(LATE - 0.1)
+    dialog.press(ENTER, CTRL_V)
+    assert dialog.saved[1:] == [COPIED + "maket.pdf"] and dialog.name == COPIED + "maket.pdf"
+    dialog.front = OTHER                                   # (the next window of the program is another matter)
+    dialog.press(ENTER)
+    dialog.front = DIALOG
+    assert dialog.saved.pop() and dialog.is_over()
+    dialog.press(ENTER)
+    assert dialog.saved[1:] == [COPIED + "maket.pdf"] * 2
 
 
 def test_enter_does_not_come_when_nothing_was_pasted(dialog):
@@ -168,7 +195,25 @@ def test_a_button_that_fails_takes_the_keys_along(dialog):
     dialog.press(CTRL_V)
     dialog.sleep(LATE + 0.1)
     dialog.press(ENTER)
-    assert dialog.elsewhere == [CTRL_V, ENTER] and not dialog.early.busy
+    assert dialog.elsewhere == [CTRL_V, ENTER] and dialog.is_over()
+
+
+def test_enter_pressed_again_and_again(dialog):
+    """Not one of them saves the file beside "PDF", until the user stops for a second, or for good."""
+    dialog.works(CTRL_V, does_it=False)
+    for _ in range(5):
+        dialog.sleep(0.6)
+        dialog.press(ENTER)
+    assert not dialog.elsewhere
+    dialog.sleep(LATE + 0.1)
+    dialog.press(ENTER)
+    assert dialog.elsewhere == [ENTER]
+    dialog.elsewhere.clear()
+    dialog.works(CTRL_V, does_it=False)
+    for _ in range(30):
+        dialog.sleep(0.6)
+        dialog.press(ENTER)
+    assert dialog.elsewhere                                # (whatever happens, the keyboard is the user's in the end)
 
 
 def test_what_is_forgotten_does_not_come_with_the_next_button(dialog):
@@ -221,7 +266,7 @@ def test_a_key_pressed_just_as_ctrl_v_is_given(dialog):
 
     dialog.press_key = press_key
     dialog.works(CTRL_V)
-    assert dialog.name == COPIED + "maket.pdfZ" and not dialog.elsewhere and not dialog.early.busy
+    assert dialog.name == COPIED + "maket.pdfZ" and not dialog.elsewhere and dialog.is_over()
 
 
 def test_ctrl_v_once_more_after_esc(dialog):
@@ -355,8 +400,7 @@ def test_a_button_that_hangs(dialog):
 def test_a_button_in_another_dialog_forgets_the_last_one(dialog):
     dialog.early.begin(OTHER)                              # hangs for good
     dialog.works(CTRL_V)
-    assert dialog.name == COPIED + "maket.pdf"
-    assert not dialog.early.busy
+    assert dialog.name == COPIED + "maket.pdf" and dialog.is_over()
     dialog.early.begin(OTHER)
     dialog.front = OTHER
     dialog.press(CTRL_V, ENTER)
@@ -370,7 +414,7 @@ def test_the_next_button_after_one_that_hangs_for_good(dialog):
     dialog.press(CTRL_V, ENTER)
     dialog.sleep(AT_MOST + 1)
     dialog.works(CTRL_V)
-    assert (dialog.name, dialog.saved) == (COPIED + "maket.pdf", []) and not dialog.early.busy
+    assert (dialog.name, dialog.saved) == (COPIED + "maket.pdf", []) and dialog.is_over()
 
 
 def test_a_key_that_is_held_down(dialog):
@@ -380,10 +424,11 @@ def test_a_key_that_is_held_down(dialog):
         dialog.press(CTRL_V, let_go=False)
         dialog.sleep(0.03)
     dialog.is_done(work)
-    dialog.press(CTRL_V, let_go=False)
-    assert dialog.name == COPIED + "maket.pdf"
-    assert dialog.early.busy and dialog.early.keeps(False, CTRL_V, DIALOG)
-    assert not dialog.early.busy
+    for _ in range(3):
+        dialog.press(CTRL_V, let_go=False)
+        dialog.sleep(REPEATS - 0.1)
+    assert dialog.name == COPIED + "maket.pdf" and not dialog.elsewhere and not dialog.is_over()
+    assert dialog.early.keeps(False, CTRL_V, DIALOG) and not dialog.early.busy
     assert not dialog.early.keeps(False, CTRL_V, DIALOG)
 
 

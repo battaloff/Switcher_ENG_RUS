@@ -979,7 +979,7 @@ def test_the_word_typed_before_a_hotkey_of_the_panel_is_forgotten(bar, make_scre
 
 def test_ctrl_v_and_enter_right_after_a_button_of_the_panel(bar):
     """They wait until the caret is before the file name; when "PDF" is not open, they are forgotten."""
-    from switcher.savebar_early import PASTE, VK_RETURN, Key
+    from switcher.savebar_early import LATE, PASTE, VK_RETURN, Key
 
     dialogs, opens, enter = bar.dialogs, bar.dialogs.go_into, Key(frozenset(), VK_RETURN)
     dialogs.front = bar.app_.backend.save_bar_dialog = 77
@@ -1001,7 +1001,9 @@ def test_ctrl_v_and_enter_right_after_a_button_of_the_panel(bar):
     assert not dialogs.pressed and "окно сохранения в неё не перешло" in bar.app_.notes[-1]
     press(lambda: bar.press(1), True)
     assert dialogs.pressed == [(PASTE, 1), (enter, 1)] and dialogs.name == "Заказ   (id_1) PANCHmaket.pdf"
-    assert not bar.early.keeps(True, PASTE, 77)
+    assert bar.early.keeps(True, enter, 77) and bar.early.keeps(False, enter, 77)       # pressed again: the same one
+    time.sleep(LATE + 0.1)
+    assert not bar.early.keeps(True, enter, 77) and not bar.early.busy
 
 
 def test_a_new_folder_button_keeps_no_keys(bar):

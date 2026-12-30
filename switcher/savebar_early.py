@@ -10,9 +10,10 @@ Now both wait for the button, and so do the keys of the text that are pressed af
 (``keeps``), and the window gets them in their order once the caret is there (``give``).
 
 - If the button could not do its work, which it says, they are forgotten: Enter would save the file somewhere else.
-- Enter comes only when Ctrl+V has changed the file name.  Nothing comes after it: a second Enter would be a yes to «… уже
-  есть. Заменить?», a question nobody has seen yet.
-- Ctrl+V twice is once: the first one seemed to have done nothing.
+- Enter comes only when Ctrl+V has changed the file name, and nothing comes after it.
+- Pressed again and again, both are once: the first one seemed to have done nothing.  Also right after the window has got them,
+  until there is a second without them: a second Enter would be a yes to RustyFiles' «… уже есть. Заменить?», a question
+  nobody has seen yet.
 - Everything else goes its way at once, as before.  So does Esc, and what waited is forgotten then.
 
 Pure: the hook is in platform/windows.py, the windows are in platform/win_savebar.py and win_rustyfiles_save.py.
@@ -34,7 +35,7 @@ VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_INSERT, VK_DELETE, VK_V = 0x08, 0x09, 
 LETTERS = frozenset({*range(0x30, 0x3A), *range(0x41, 0x5B), *range(0x60, 0x70), *range(0xBA, 0xC1), *range(0xDB, 0xE0), 0xE2})
 OF_A_TEXT = LETTERS | {VK_BACK, VK_TAB, VK_RETURN, *range(0x20, 0x29), VK_INSERT, VK_DELETE}    # (0x20…: space, End, arrows)
 AT_MOST = 10.0      # seconds: whatever a button hangs in, the keyboard is the user's again then
-LATE = 1.0          # … after a button has failed: Enter still belongs to the Ctrl+V that is forgotten
+LATE = 1.0          # … after Ctrl+V or Enter has been given, forgotten or pressed: one more is the same one, pressed again
 REPEATS = 1.2       # … a key held down comes again at the latest (later: Windows has not told that it was let go)
 LET_GO = 4.0        # … Ctrl may be held so long
 SOON = 0.5          # … the window has to come to a key
@@ -56,6 +57,10 @@ class Key:
     def writes(self) -> bool:
         return self.vk in LETTERS and "ctrl" not in self.mods
 
+    @property
+    def kind(self) -> str:
+        return "paste" if self.pastes else "enter" if self.vk == VK_RETURN else ""
+
 
 PASTE = Key(frozenset({"ctrl"}), VK_V)
 
@@ -68,12 +73,12 @@ class EarlyKeys:
         self._dialog, self._until = 0, 0.0             # … in this window, and how long that is believed
         self._keys: list[Key] = []
         self._down: dict[int, float] = {}              # kept and still held (since when): their release is kept too
-        self._late = float("-inf")                     # till then Enter belongs to what has been forgotten
+        self._spent: dict[str, float] = {}             # Ctrl+V, Enter: till then one more is the same one
 
     @property
     def busy(self) -> bool:
         """``keeps`` is to be asked."""
-        return bool(self._works or self._down) or self._clock() <= self._late
+        return bool(self._works or self._down or self._spent)
 
     def begin(self, dialog: int) -> object:
         """A button has been pressed.  Said before anything else: Ctrl+V may be the very next key."""
@@ -83,7 +88,8 @@ class EarlyKeys:
                 self._works.clear()
                 self._keys.clear()
             self._works.add(work)
-            self._dialog, self._until, self._late = dialog, self._clock() + AT_MOST, float("-inf")
+            self._spent.clear()
+            self._dialog, self._until = dialog, self._clock() + AT_MOST
         return work
 
     def keeps(self, down: bool, key: Key, front: int) -> bool:
@@ -95,9 +101,9 @@ class EarlyKeys:
             if since is not None and now - since < REPEATS:
                 self._down[key.vk] = now
                 return True
+            self._spent = {kind: end for kind, end in self._spent.items() if now <= end}
             at_work = bool(self._works) and now <= self._until
-            late = key.vk == VK_RETURN and now <= self._late
-            if front != self._dialog or not at_work and not late or key.mods & {"alt", "cmd"}:
+            if front != self._dialog or not at_work and key.kind not in self._spent or key.mods & {"alt", "cmd"}:
                 return False
             if key.vk == VK_ESCAPE:
                 self._keys.clear()
@@ -105,7 +111,9 @@ class EarlyKeys:
             if key.vk not in OF_A_TEXT or last is None and not key.pastes and key.vk != VK_RETURN:
                 return False
             self._down[key.vk] = now
-            if at_work and (last is None or last.vk != VK_RETURN and not (last.pastes and key.pastes)):
+            if not at_work and now <= self._until:
+                self._spent[key.kind] = now + LATE
+            elif at_work and (last is None or last.vk != VK_RETURN and not (last.pastes and key.pastes)):
                 self._keys.append(replace(PASTE) if key.pastes else key)       # (one of its own: ``_next`` tells them apart)
             return True
 
@@ -116,7 +124,7 @@ class EarlyKeys:
             forgotten = 0 if self._works else len(self._keys)
             if forgotten:
                 self._keys.clear()
-                self._late = self._clock() + LATE
+                self._spent["enter"] = self._clock() + LATE
         if forgotten:
             log.info("save bar: %d keys pressed too early are forgotten", forgotten)
 
@@ -143,8 +151,10 @@ class EarlyKeys:
         None: no more, and from this moment on the window gets its keys itself (unless another button is at work: that one
         gives them)."""
         with self._lock:
-            if given is not None and self._keys and self._keys[0] is given:
-                del self._keys[0]
+            if given is not None:
+                self._spent[given.kind] = self._clock() + LATE
+                if self._keys and self._keys[0] is given:
+                    del self._keys[0]
             if self._keys and self._works == {work} and self._clock() <= self._until:
                 return self._keys[0]
             self._works.discard(work)

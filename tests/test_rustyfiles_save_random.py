@@ -1,7 +1,7 @@
 """The panel's buttons in the save window RustyFiles draws, pressed at random moments: the window hangs, the user clicks, types,
-saves, opens another folder, goes to another window and comes back, or does not wait for the button: Ctrl+V, Enter.  Whatever
-happens, nothing is saved by itself, the question «… уже есть. Заменить?» gets no yes, no key goes to another window, and the
-file has the name the user has given it, in the folder the button opens.
+saves, opens another folder, goes to another window and comes back, or does not wait for the button: Ctrl+V, Enter, each
+twice when nothing seems to happen.  Whatever happens, nothing is saved by itself, the question «… уже есть. Заменить?» gets no
+yes, no key goes to another window, and the file has the name the user has given it, in the folder the button opens.
 
 It found a name lost up to the first build of 0.9.18: a hanging window took our click on the name box before Shift+Tab.
 
@@ -35,7 +35,8 @@ class Busy(Window):
         self.ours = self.clipboard
         self.asked, self.posted, self.keyboard = [], [], []
         self.early = EarlyKeys(self.sleep, lambda: self.now)
-        self.first_name, self.pasted_at, self.entered = self.name, None, False
+        self.first_name, self.pasted_at, self.pastes_meant, self.waits = self.name, None, 0, set()
+        self.entered = False
         self.hangs = []
         for _ in range(rng.choice((0, 0, 1, 1, 2, 3))):
             begins = rng.uniform(0, 1.2)
@@ -46,12 +47,14 @@ class Busy(Window):
         for _ in range(self.interferes):
             act = rng.choice([*clicks, self.clicks_the_name, self.types, self.types, None])
             self._at(rng.uniform(0, 1.5), self.goes_away if act is None else lambda act=act: self._user(act))
-        if self.in_a_hurry:
-            when = rng.uniform(0, 0.8)
-            if rng.random() < 0.8:
-                self._at(when, lambda: self._user(self.pastes))
-            if rng.random() < 0.6:
-                self._at(when + rng.uniform(0.05, 0.4), lambda: self._user(self.enters))
+        self.impatient, when = self.in_a_hurry and rng.random() < 0.4, rng.uniform(0, 0.8)
+        for act, how_often in ((self.pastes, 0.8), (self.enters, 0.6)):
+            if self.in_a_hurry and rng.random() < how_often:
+                self._at(when, lambda act=act: self._user(act))
+                if self.impatient:
+                    when += rng.uniform(0.1, 0.6)
+                    self._at(when, lambda act=act: self._user(act))
+            when += rng.uniform(0.05, 0.4)
 
     # -- the clock
     def _at(self, when, act):
@@ -99,13 +102,16 @@ class Busy(Window):
             return
         key = {self.types: LETTER, self.pastes: PASTE, self.enters: ENTER}.get(act)
         if key == PASTE:
-            self.pasted_at = self.now
-        self.entered = self.entered or key == ENTER
+            self.pasted_at = self.pasted_at or self.now
+            self.pastes_meant += PASTE not in self.waits   # (one that waits is meant again, nothing seemed to happen)
         if key is None:
             self.click = True                              # (Windows knows of it at once)
         elif self.early.keeps(True, key, DIALOG):
             self.early.keeps(False, key, DIALOG)
+            self.waits.add(key)
             return
+        assert key != ENTER or key not in self.waits, "the same Enter twice"
+        self.entered = self.entered or key == ENTER
         self._comes(self.keyboard, lambda: self.focus == "question" or act())
 
     def picks_a_file(self):
@@ -251,6 +257,7 @@ def press_buttons(seed):
             folders += panel.new_folder()
         else:
             work, opens, failed_at = window.early.begin(DIALOG), window.at, None
+            window.waits.clear()
             if found := panel.folder():
                 what = savebar.plan(*found, button == "PANCH")
                 window.clipboard = copied = f"{what.name} {button}"
@@ -268,12 +275,12 @@ def press_buttons(seed):
     if not window.hangs:                                   # (one that hangs may copy the path after we have given it up)
         assert window.clipboard == (copied or "было"), f"seed {seed}: the clipboard has {window.clipboard}"
     if window.in_a_hurry and not window.interferes and buttons == 1 and button != "new folder":
-        if failed_at is None:                              # both keys have waited for the button, or came after it
-            name = (copied if window.pasted_at is not None else "") + window.first_name
+        if failed_at is None:                              # the keys have waited for the button, or came after it
+            name, entered = copied * window.pastes_meant + window.first_name, window.entered or ENTER in window.waits
             assert window.name == name, f"seed {seed}: the name is {window.name}, not {name}"
-            assert window.gone == (window.entered and not (name in window.files and opens == PDF)), f"seed {seed}: saved?"
+            assert window.gone == (entered and not (name in window.files and opens == PDF)), f"seed {seed}: saved?"
             assert not window.gone or window.at == opens, f"seed {seed}: saved in {window.at}, not in {opens}"
-        elif window.pasted_at is not None and window.pasted_at < failed_at:
+        elif window.pasted_at is not None and window.pasted_at < failed_at and not window.impatient:
             assert not window.gone and window.name == window.first_name, f"seed {seed}: the button failed, and {window.name}"
 
 
