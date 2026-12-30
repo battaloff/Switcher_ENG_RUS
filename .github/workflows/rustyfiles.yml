@@ -1,0 +1,55 @@
+name: RustyFiles
+
+# Temporary: F9 in the real RustyFiles.  A program of another project runs here: it gets no token of ours.
+on:
+  push:
+    paths:
+      - ".github/workflows/rustyfiles.yml"
+      - "tools/windows_rustyfiles_check.py"
+      - "tools/rustyfiles.ahk"
+      - "switcher/rustyfiles.py"
+      - "switcher/platform/win_rustyfiles.py"
+
+permissions:
+  contents: read
+  checks: write
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  rustyfiles:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[gui,dev]"
+      - name: Get RustyFiles and AutoHotkey v1
+        shell: pwsh
+        run: |
+          curl.exe -sSL --retry 3 -o ahk.zip https://github.com/AutoHotkey/AutoHotkey/releases/download/v1.1.37.02/AutoHotkey_1.1.37.02.zip
+          Expand-Archive ahk.zip -DestinationPath "$env:RUNNER_TEMP\ahk"
+          curl.exe -sSL --retry 3 -o rf.zip https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Portable.zip
+          (Get-FileHash rf.zip).Hash
+          Expand-Archive rf.zip -DestinationPath "$env:RUNNER_TEMP\rf"
+          Get-ChildItem "$env:RUNNER_TEMP\rf" -Recurse -Filter *.exe | ForEach-Object { "$($_.FullName) $($_.VersionInfo.FileVersion)" }
+      - name: F9 in RustyFiles
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $program = Get-ChildItem "$env:RUNNER_TEMP\rf" -Recurse -Filter rustyfiles.exe | Sort-Object Length | Select-Object -Last 1
+          "::notice title=RustyFiles::$($program.FullName) $($program.VersionInfo.FileVersion)"
+          $ahk = Get-ChildItem "$env:RUNNER_TEMP\ahk" -Recurse -Filter AutoHotkeyU64.exe | Select-Object -First 1
+          "::notice title=RustyFiles::AutoHotkey v1: $($ahk.FullName)"
+          python tools/windows_rustyfiles_check.py $program.FullName out $ahk.FullName
+      - name: Send the pictures
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci_send_pictures.py out
