@@ -424,7 +424,7 @@ class App:
         self.save_bar = start_save_bar(ui.root, self)  # Windows: buttons in «Сохранить как» dialogs
         from .ctp_ui import start_crm_keys
 
-        self.crm_keys = start_crm_keys(ui, self)  # Windows: F9 / Shift+F9 on an order folder in Explorer
+        self.crm_keys = start_crm_keys(ui, self)  # Windows: F9 / Shift+F9 on an order folder
         try:
             tray.start()
             if self.profile.get_meta("update_to"):

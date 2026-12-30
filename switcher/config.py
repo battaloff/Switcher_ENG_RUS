@@ -70,7 +70,7 @@ class CorelDocker:
 
 @dataclass
 class CtpCrm:
-    """«Внести в CRM»: F9 on an order folder in Explorer gives it its number like the shop's F7, enters
+    """«Внести в CRM»: F9 on an order folder (Explorer, RustyFiles) gives it its number like the shop's F7, enters
     it into the shop's CRM and moves it into ГОТОВ (ctp.py, ctp_run.py).  Addresses, folders, logins and
     the tables are the user's own: empty here."""
     enabled: bool = False              # F9 enters orders; off: only Shift+F9 (show what F9 would do)
