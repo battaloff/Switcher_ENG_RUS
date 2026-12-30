@@ -40,6 +40,7 @@ INVALID_HANDLE = ctypes.c_void_p(-1).value
 NO_PIPE_FOR = 0.4        # seconds; between two answers there is no pipe for a moment
 ANSWERS_IN = 4.0         # RustyFiles itself gives its window 2 s
 VK_CONTROL, VK_SPACE, KEYUP = 0x11, 0x20, 0x0002
+MODIFIERS = (0x10, VK_CONTROL, 0x12, 0x5B, 0x5C)         # Shift, Ctrl, Alt, both Win keys
 
 
 def program_of(hwnd: int) -> str:
@@ -106,7 +107,7 @@ def ask() -> str | None:
 def select_again(hwnd: int, path: str) -> bool:
     """RustyFiles drops the selection of a folder another program has renamed, and leaves its cursor on that row.  The
     folder, ``path`` now, gets it back, so that the next key works at once.  Nothing is pressed when the cursor is on
-    another row by then, or the window is not in front."""
+    another row by then, the window is not in front, or the user is pressing Ctrl, Shift, Alt or Win themselves."""
     from .windows import WindowsBackend
 
     pressed = False
@@ -118,7 +119,8 @@ def select_again(hwnd: int, path: str) -> bool:
             if chosen == [path]:
                 return True
             if not pressed and chosen == [] and rustyfiles.cursor(answer, hwnd) == path \
-                    and int(user32.GetForegroundWindow() or 0) == hwnd:
+                    and int(user32.GetForegroundWindow() or 0) == hwnd \
+                    and not any(user32.GetAsyncKeyState(key) & 0x8000 for key in MODIFIERS):
                 WindowsBackend._send([(VK_CONTROL, 0, 0), (VK_SPACE, 0, 0), (VK_SPACE, 0, KEYUP), (VK_CONTROL, 0, KEYUP)])
                 pressed = True
         except (rustyfiles.SwitchedOff, ValueError):
