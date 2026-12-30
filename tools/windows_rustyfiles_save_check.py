@@ -461,8 +461,9 @@ class Check:
         script.write_text(PROGRAM.format(asks=self.asks, answer=self.answer), encoding="utf-8-sig")
         as_a_user(f'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "{script}"')
         for part in (self.a_button, self.a_hotkey_after_a_click_in_the_list, self.already_in_pdf, self.a_template, self.on_a_share,
-                     self.a_new_folder, self.a_folder_not_named_yet, self.a_file_picked_in_the_list, self.another_size,
-                     self.a_question, self.a_browser, self.other_windows, self.hangs, self.without_the_count, self.windows_own):
+                     self.a_new_folder, self.a_folder_not_named_yet, self.a_file_picked_in_the_list, self.in_a_hurry,
+                     self.another_size, self.a_question, self.a_browser, self.other_windows, self.hangs, self.without_the_count,
+                     self.windows_own):
             try:
                 part()
             except Exception as exc:
@@ -641,6 +642,33 @@ class Check:
         self.user.key("V", CONTROL)
         got = self.save(dialog)
         check(got == rf"OK {folder}\PDF\{OTHER} PANCH{FIRST}", f"a file picked in the list (the window told {told!r}): {got!r}")
+
+    def in_a_hurry(self) -> None:
+        """Ctrl+V right after the hotkey, while the button is at work still: where does the name go?"""
+        import pyperclip
+
+        keybd_event, told, right = self.user.user32.keybd_event, [], f"{ORDER} PANCH{NAME}"
+        for wait in ("Ctrl held", 0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4):
+            dialog = self.ask("save", self.order)
+            self.panel_is_on(dialog)
+            self.click_in_the_list(dialog)
+            left, top, right_, bottom = self.seen(dialog).name_box
+            self.user.click((left + right_) // 2, (top + bottom) // 2)
+            pyperclip.copy("старое")
+            if isinstance(wait, str):
+                for code, up in ((CONTROL, 0), (SHIFT, 0), (0x32, 0), (0x32, 2), (SHIFT, 2), (0x56, 0), (0x56, 2), (CONTROL, 2)):
+                    keybd_event(code, 0, up, 0)
+                    time.sleep(0.03)
+            else:
+                self.user.key("2", CONTROL, SHIFT)               # (it takes 0.07 s more after the keys are let go)
+                time.sleep(wait)
+                self.user.key("V", CONTROL)
+            self.idle()
+            time.sleep(0.4)
+            there = self.name_in_the_box(dialog)
+            told.append(f"{wait}: {'right' if there == right else repr(there)} in {self.title(dialog)!r}")
+            self.user.close(dialog)
+        say(f"     Ctrl+V after the hotkey: {'; '.join(told)}")
 
     def resized(self, dialog: int, width: int) -> None:
         self.user.user32.SetWindowPos(dialog, None, 10, 60, width, 640, 0x0004)
