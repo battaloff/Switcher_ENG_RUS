@@ -363,9 +363,10 @@ class Check:
         return rustyfiles.shown(_title(dialog))
 
     def seen(self, dialog: int):
+        """What the window tells of itself (a new one tells nothing until it is drawn)."""
         from switcher.platform import win_rustyfiles_save
 
-        return win_rustyfiles_save._asker.now(dialog, 3)
+        return until(lambda: win_rustyfiles_save._asker.now(dialog, 3), 10)
 
     def ask(self, kind: str, folder: Path | str = "", name: str = NAME, is_there=None) -> int:
         """The other program asks for a file; the window it gets (0: none)."""

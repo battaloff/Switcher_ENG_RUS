@@ -315,6 +315,8 @@ class SaveBarPanel:
         buttons = self.buttons
         if not dialog or not 0 <= index < len(buttons):
             return
+        # the caret will be somewhere else, as after a click: what is typed there is a word of its own
+        self.app.post(lambda: self.app.controller.reset("save-bar"))
         threading.Thread(target=self.run, args=(buttons[index], dialog), name="switcher-save-bar",
                          daemon=True).start()
 

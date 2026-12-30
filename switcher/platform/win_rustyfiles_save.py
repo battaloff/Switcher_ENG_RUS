@@ -45,7 +45,7 @@ user32.IsWindowEnabled.argtypes = (wintypes.HWND,)
 user32.ScreenToClient.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
 user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
-GW_OWNER = 4
+GW_OWNER, VK_RBUTTON = 4, 0x02
 KEYS = {"ctrl": VK_CONTROL, "shift": 0x10, "tab": 0x09, "enter": VK_RETURN, "home": 0x24}     # (a letter is its own code)
 
 
@@ -135,7 +135,9 @@ class Keys:
 
     @staticmethod
     def clicked() -> bool:
-        return bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8001)
+        """… with either button: a left-hander's first one is the right one here."""
+        buttons = [user32.GetAsyncKeyState(button) & 0x8001 for button in (VK_LBUTTON, VK_RBUTTON)]     # (a look forgets it)
+        return any(buttons)
 
     @staticmethod
     def is_folder(path: str) -> bool:

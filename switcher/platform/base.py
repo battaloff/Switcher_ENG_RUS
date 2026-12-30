@@ -249,7 +249,7 @@ class BaseBackend:
             log.exception("release handler failed")
 
     def _on_click(self, x, y, button, pressed, injected: bool = False) -> None:
-        if pressed and not injected and self._sink:
+        if pressed and (self.accept_injected or not injected) and self._sink:
             self._sink(KeyEvent("press", "mouse", app=self.active_app(), time=time.monotonic()))
 
     # -- acting --------------------------------------------------------------

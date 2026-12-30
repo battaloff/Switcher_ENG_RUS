@@ -620,9 +620,14 @@ class BarApp:
     def __init__(self):
         self.config = Config()
         self.stop_event = threading.Event()
-        self.notes = []
+        self.notes, self.forgotten = [], []
         self.backend = type("Backend", (), {})()
         self.backend.notify = self.notes.append
+        self.controller = type("Controller", (), {})()
+        self.controller.reset = self.forgotten.append
+
+    def post(self, work):
+        work()
 
 
 @pytest.fixture
@@ -933,6 +938,24 @@ def test_errors_are_told_even_with_notifications_off(bar):
     dialogs.folders[77] = None  # «Этот компьютер»: no folder on a disk
     assert bar.run(Button("Копировать имя папки"), 77) is None
     assert "Не понял, какая папка" in app.notes[-1]
+
+
+def test_the_word_typed_before_a_hotkey_of_the_panel_is_forgotten(bar, make_screen):
+    """The caret stands before the file name then: what is typed there is not the end of that word.  (A click on the
+    panel is a click, and the word is forgotten anyway.)"""
+    user = make_screen()
+    bar.app_.controller = user.controller
+    bar.dialogs.front = bar.app_.backend.save_bar_dialog = 77
+    bar.update()
+    user.keys("maket")
+    bar.press_hotkey(1)
+    for thread in threading.enumerate():
+        if thread.name == "switcher-save-bar":
+            thread.join(10)
+    assert bar.dialogs.copied == ["Заказ   (id_1) PANCH"] and bar.dialogs.carets == [77]
+    user.text = ""                                         # (what is before the caret)
+    user.keys("ghbdtn ")
+    assert user.text == "привет "
 
 
 def test_the_save_bar_page(window):
@@ -1272,7 +1295,7 @@ def test_the_users_docker_in_corel_26_gets_the_changes_too(window, monkeypatch, 
     real_targets = coreldocker.corel_targets
     monkeypatch.setattr(coreldocker, "corel_targets", lambda roots=None: real_targets([str(pc / "Corel")]))
     (copy,) = coreldocker.install_docker(coreldocker.read_package(own), "POLITEXT",
-                                         [t for t in coreldocker.corel_targets() if "27" in str(t.addons)])
+                                         [t for t in coreldocker.corel_targets() if "27" in t.addons.parts])
     window.config_copy.corel_docker.folder = str(copy)
     window.show("docker")
     ROOT.update()

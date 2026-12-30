@@ -955,7 +955,7 @@ def test_the_users_docker_and_its_copy_in_another_corel_are_one(tmp_path):
     CorelDRAW 26 and the copy Switcher installed from it into 27 have different GUIDs, and 0.9.4 changed only
     the copy; a docker of the same name in another CorelDRAW is the same docker now."""
     own = make_docker(tmp_path, version="26")
-    targets = [t for t in install_targets(tmp_path, "27") if "27" in str(t.addons)]
+    targets = [t for t in install_targets(tmp_path, "27") if "27" in t.addons.parts]
     (copy,) = coreldocker.install_docker(coreldocker.read_package(own), "POLITEXT", targets)
     roots = [str(tmp_path / "Corel")]
     assert coreldocker.copies_of(copy, roots) == [own] and coreldocker.copies_of(own, roots) == [copy]

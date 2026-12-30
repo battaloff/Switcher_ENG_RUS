@@ -190,6 +190,20 @@ def test_injected_keys_are_trusted_when_they_are_all_there_is():
     assert backend.injected_dropped == 4 and backend.keys_seen == 2
 
 
+def test_a_click_from_a_remote_desktop_ends_the_word_too():
+    """Its keys are the user's by then, and so are its clicks: the caret is somewhere else after one."""
+    from switcher.platform.base import BaseBackend
+
+    backend, heard = BaseBackend.__new__(BaseBackend), []
+    backend._sink, backend.active_app, backend.accept_injected = heard.append, lambda: "notes", False
+    backend._on_click(5, 5, None, True, injected=True)
+    assert not heard                                # a program that clicks by itself while the user types
+    backend.accept_injected = True
+    backend._on_click(5, 5, None, True, injected=True)
+    backend._on_click(5, 5, None, False, injected=True)
+    assert [event.key for event in heard] == ["mouse"]
+
+
 def test_the_hook_watchdog_does_not_reinstall_in_a_burst():
     from switcher.platform.hook_health import MissDetector
 
