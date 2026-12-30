@@ -302,13 +302,31 @@ def main() -> int:
             left, top, _right, _bottom = _rect(dialog)
             return left + rnd.randint(200, 500), top + 12
 
+        gaps: list[str] = []
+
+        def control(what: str) -> tuple[int, tuple[int, int, int, int]]:
+            """A window of the dialog (a name in Parts) and where it is.  While the dialog opens a folder there may be
+            none for a moment."""
+            began, looks = time.monotonic(), 0
+            while True:
+                found = getattr(Parts(dialog), what) or 0
+                place = _rect(found)
+                if place[2] > place[0]:
+                    break
+                looks += 1
+                if time.monotonic() - began > 2:
+                    raise RuntimeError(f"no {what} for 2 s, the dialog is {'there' if user32.IsWindow(dialog) else 'gone'}")
+                time.sleep(0.02)
+            if looks:
+                gaps.append(f"{what} {(time.monotonic() - began) * 1000:.0f} ms")
+            return found, place
+
         def in_list():
-            items = Parts(dialog).items
-            _left, _top, right, bottom = _rect(items) if items else (300, 200, 800, 400)
+            _left, _top, right, bottom = control("items")[1]
             return right - rnd.randint(30, 120), bottom - rnd.randint(15, 60)
 
         def in_name():
-            left, top, right, bottom = _rect(Parts(dialog).file_edit)
+            left, top, right, bottom = control("file_edit")[1]
             return rnd.randint((left + right) // 2, right - 40), (top + bottom) // 2
 
         def on(name: str):
@@ -362,9 +380,8 @@ def main() -> int:
             hand.click(held)
 
         def click_in_name() -> None:
-            if Parts(dialog).file_edit:
-                hand.to(in_name(), 120)
-                hand.click(0.05)
+            hand.to(in_name(), 120)
+            hand.click(0.05)
 
         def drag(start, held: float = HOLD) -> None:
             hand.to(start, 90)
@@ -553,16 +570,17 @@ def main() -> int:
             opened = []
             for wait in (0, 0.03, 0.06, 0.1, 0.2):
                 front()
-                name = get_text(Parts(dialog).file_edit)
+                name, spot = get_text(control("file_edit")[0]), place()       # (the user sees where it is beforehand)
                 aim("button 0")
                 hand.click(0.05)
                 time.sleep(wait)
-                hand.click(0.05, at=place())
+                hand.click(0.05, at=spot)
                 until(lambda: not working(), 8)
                 if not saved(f"a click in {where} {wait * 1000:.0f} ms after the panel's button"):
                     opened.append((system.folder(dialog) or ("",))[0] == str(order / "PDF"))
-                    if get_text(Parts(dialog).file_edit) != name:
-                        wrong.append(f"the file name changed: {name!r}, now {get_text(Parts(dialog).file_edit)!r}")
+                    now = get_text(control("file_edit")[0])
+                    if now != name:
+                        wrong.append(f"the file name changed: {name!r}, now {now!r}")
             results.append(f"a click in {where} right after the button: nothing saved {len(opened)} of 5, "
                            f"PDF open {sum(opened)}")
         report("the user in a hurry")
@@ -636,6 +654,8 @@ def main() -> int:
         counts["lost"] += lost
         if lost > 1 + clicks // 5:
             wrong.append(f"{lost} of {clicks} clicks were lost")
+        if gaps:
+            results.append(f"parts of the dialog missing for a moment: {gaps}")
         report("at random")
 
     def hand_thread():
