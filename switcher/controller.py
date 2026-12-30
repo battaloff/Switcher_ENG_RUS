@@ -34,6 +34,8 @@ MODIFIERS = {"shift", "ctrl", "alt", "cmd"}
 TAP_MODIFIERS = {"shift", "ctrl"}
 DOUBLE_TAPS = {f"double_{mod}" for mod in TAP_MODIFIERS}
 DELIMITERS = {"space": " ", "tab": "\t", "enter": "\n"}
+# Tab goes on to the next field of a form or to the next cell there, whatever the text ("browser": Yandex)
+TAB_LEAVES = {"chrome", "chromium", "msedge", "firefox", "opera", "browser", "brave", "vivaldi", "iexplore", "excel"}
 
 
 @dataclass
@@ -551,9 +553,8 @@ class Controller:
                 self._typed_in_list(None, self._listed.lang)  # "привет мир": a part of the name
                 return
             self._listed = None
-        if self._one_line and key != "space":
-            # the name is given and the next one is being changed, or the next field has the keyboard: a correction
-            # would go there, Backspaces first
+        if key != "space" and self._one_line or key == "tab" and self.app.lower() in TAB_LEAVES:
+            # the next file's name or the next field has the keyboard now: a correction would go there, Backspaces first
             if self.cur and self.cur.strokes:
                 self._commit(ch, allow_change=False)
             self.reset(key)

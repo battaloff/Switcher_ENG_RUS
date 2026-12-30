@@ -39,7 +39,7 @@ of the tuning, README «Точность» and the CHANGELOG:
 Windows-only end-to-end checks run on CI: `tools/windows_smoke.py` (real typing into Notepad,
 Save As, snippets, AutoHotkey, recovery after lock/sleep), `tools/windows_mouse_check.py` (a real mouse on the
 «Сохранить как» panel and a window like F9's; `--library` shows the fault it is for), `tools/windows_list_check.py`
-(names typed into the lists of Explorer and an Open dialog), `tools/windows_update_smoke.py`,
+(names typed into the lists of Explorer and an Open dialog; names given after F2 and a web form, with Tab), `tools/windows_update_smoke.py`,
 `packaging/windows/check_install.ps1`; build with `python packaging/windows/build.py`.
 
 ## Releasing (automatic)
@@ -151,7 +151,13 @@ names in the list tell the layout (`listsearch.meant`): none begins with what wa
 Explorer is put on it at once (`IFolderView.SelectItem`; 2000 names are read in 30 ms); elsewhere the name is typed again
 after the 0.9 s in which programs forget the first letters. SelectItem overtakes the keys a busy Explorer has not read
 yet (a waiting Delete would take the wrong folder), so not within 2 s after such a key, nor when Explorer answers slowly:
-then the name is typed again there too, in its turn. `tools/windows_list_check.py` types into the real ones.
+then the name is typed again there too, in its turn — by key codes (`press_keys`): RustyFiles' list hears no Unicode
+input. The names come from Explorer's view, from the folder RustyFiles' pipe or a file dialog's address bar tells;
+elsewhere the letters themselves tell (`decide_prefix`). Tab in a rename box goes on to the next file's name, and up to
+0.9.11 the correction of the last word went there (proven: the next folder was renamed to «не», in Explorer and in
+RustyFiles): `one_line` tells such a text, and nothing is changed in it after Tab and Enter; nor after Tab in a browser
+(proven in Edge: the next field of a form got the word) and in Excel (`TAB_LEAVES`; not tried, there is none on CI).
+`_rewrite` never sends Backspace into a list. `tools/windows_list_check.py` types into the real ones.
 
 **«Сохранить как» panel.** `savebar.py` (pure: the dialog's folder from its address bar text, what a button copies,
 the "PDF" plan, placement), `platform/win_savebar.py` (the dialog's parts: the "Адрес: …" toolbar, the row of «Новая

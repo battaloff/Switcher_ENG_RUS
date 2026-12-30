@@ -1,11 +1,13 @@
 """A folder's name typed in the wrong layout into a list of files (Windows): the list finds it, and never goes back.
+And a correction never goes where the word was not typed: into the next file's name or the next field of a form.
 
     python tools/windows_list_check.py [RUSTYFILES.EXE]
 
-The whole Switcher runs, and names are typed as keys: into Explorer's list, its rename box and the list of an Open dialog;
-with the ``current\\rustyfiles.exe`` of an unpacked portable RustyFiles into its list and its rename box.  Up to 0.9.11
-Switcher erased the letters with Backspace, which is «Назад» there.  Every list is opened from its parent folder, so
-there is somewhere to go back to.
+The whole Switcher runs, and names are typed as keys: into Explorer's list, its rename box, the list of an Open dialog
+and a form in Edge; with the ``current\\rustyfiles.exe`` of an unpacked portable RustyFiles into its list and its rename
+box.  Up to 0.9.11 Switcher erased the letters with Backspace, which is «Назад» there; and after Tab in a rename box the
+next folder was renamed to the last word of the name before.  Every list is opened from its parent folder, so there is
+somewhere to go back to.
 """
 
 from __future__ import annotations
@@ -120,7 +122,7 @@ class User:
         time.sleep(1.2)                                          # and the letters typed before are forgotten
 
 
-def start_switcher() -> tuple[object, list[str]]:
+def start_switcher() -> list[str]:
     """The whole program, without its windows; the list gets every Backspace and text it sends."""
     from switcher.app import App
     from switcher.config import Config
@@ -153,7 +155,7 @@ def start_switcher() -> tuple[object, list[str]]:
     threading.Thread(target=app.run, kwargs={"tray": False}, daemon=True).start()
     time.sleep(3)
     say(f"     layouts: {sorted(app.backend._hkls)}")
-    return app, sent
+    return sent
 
 
 def folders() -> Path:
@@ -276,69 +278,14 @@ def explorer(user: User, sent: list[str], home: Path) -> None:
     for view, digit in (("details", "6"), ("large icons", "2")):
         user.key(ord(digit), CONTROL, SHIFT)
         time.sleep(1)
+        rename(user, sent, f"Explorer, {view}", home / "inside")
         next_name(user, sent, f"Explorer, {view}", home / "inside")
-        for number in range(1, 8):
-            rename(user, sent, f"Explorer, {view}, {number}", home / "inside")
-            if not any(line.startswith("FAIL") for line in lines[-1:]):
-                lines.pop()                                      # only what went wrong is worth its place
-        say(f"     names given in Explorer, {view}: 7")
-        report(f"names in Explorer, {view}")
+    report("names in Explorer")
     user.set_layout(EN_LAYOUT)
     user.types("ghb")
     until(lambda: selected() == ["Привет мир     2 pl"], 4)
     user.key(RETURN)
     check(bool(until(lambda: "Привет мир" in user.title(), 4)), f"Explorer: Enter opens it: {user.title()!r}")
-
-
-def describe(hwnd: int) -> list[str]:
-    """The window and what is written in it."""
-    from switcher.platform.win_explorer import class_name
-    from switcher.platform.win_savebar import get_text
-
-    found, user32 = [f"{class_name(hwnd)} {get_text(hwnd)!r}"], ctypes.WinDLL("user32")
-    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-    def one(child, _):
-        if user32.IsWindowVisible(wintypes.HWND(child)) and get_text(child):
-            found.append(f"{class_name(child)} {get_text(child)[:80]!r}")
-        return True
-
-    user32.EnumChildWindows(wintypes.HWND(hwnd), each(one), 0)
-    return found
-
-
-def enter_in_a_dialog(user: User, home: Path, layout: str, keys: str | None, what: str) -> None:
-    """Does Enter open the file the list is on at once, and does Switcher have a part in it?"""
-    from switcher.platform.win_lists import _keyboard_in
-
-    answer = home / "opened.txt"
-    answer.unlink(missing_ok=True)
-    script = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; "
-              f"$d.InitialDirectory = '{home / 'files'}'; $null = $d.ShowDialog(); "
-              f"[IO.File]::WriteAllText('{answer}', $d.FileName)")
-    process = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-Command", script])
-    until(lambda: user.user32.GetForegroundWindow() and user.title() in ("Open", "Открытие"), 30)
-    time.sleep(1.5)
-    for _ in range(8):
-        if _keyboard_in(user.front()) == "files":
-            break
-        user.key(TAB, SHIFT)
-        time.sleep(0.3)
-    user.set_layout(layout)
-    if keys:
-        user.types(keys)
-    else:
-        for _ in range(3):
-            user.key(0x28)                                       # Down
-    time.sleep(1.5)
-    pressed = 0
-    while pressed < 3 and not answer.exists():
-        user.key(RETURN)
-        pressed += 1
-        until(answer.exists, 3)
-    process.kill()
-    say(f"     {what}, {keys or 'arrows'}: opened {Path(answer.read_text(encoding='utf-8')).name if answer.exists() else None!r} "
-        f"at Enter number {pressed}")
 
 
 def open_dialog(user: User, sent: list[str], home: Path) -> None:
@@ -368,12 +315,10 @@ def open_dialog(user: User, sent: list[str], home: Path) -> None:
     box = Parts(user.front()).file_edit
     say(f"     the dialog {user.title()!r}: the keyboard is in {before}, then in {_keyboard_in(user.front()), user.layout()}; "
         f"the file name is {get_text(box) if box else None!r}")
-    user.key(RETURN)                                             # opens the file the list is on
-    if not until(answer.exists, 6):
-        say(f"     Enter there did not close the dialog; in front now: {describe(user.front())}")
-        user.key(RETURN)
-        until(answer.exists, 4)
-        say(f"     Enter again; in front now: {describe(user.front())[:6]}")
+    for _ in range(3):                                           # opens the file the list is on; the first Enter after
+        user.key(RETURN)                                         # letters does nothing there, without Switcher too
+        if until(answer.exists, 3):
+            break
     chosen = Path(answer.read_text(encoding="utf-8")).name if answer.exists() else "nothing was opened"
     process.kill()
     check(chosen == "Привет файл.txt" and not any("Backspace" in what for what in sent),
@@ -387,15 +332,14 @@ def form(user: User, sent: list[str], home: Path) -> None:
     page.write_text(FORM, encoding="utf-8")
     process = subprocess.Popen([str(edge), f"--user-data-dir={home / 'edge'}", "--no-first-run",
                                 "--no-default-browser-check", f"--app={page.as_uri()}"])
-    if not until(lambda: "#a#" in user.title(), 30):
-        say(f"     no form in Edge: {edge.exists()}, {user.title()!r}")
-    for word in ("yt", "ntrcn"):
-        user.set_layout(EN_LAYOUT)
-        sent.clear()
-        user.types(word)
-        user.key(TAB)
-        time.sleep(1.5)
-        say(f"     {word!r} and Tab in a form: {user.title()!r}; sent {sent}; {text_box()}")
+    until(lambda: "#a#" in user.title(), 30)
+    user.set_layout(EN_LAYOUT)
+    sent.clear()
+    user.types("yt")                                             # «не»: too short to be known before it is over
+    user.key(TAB)
+    user.types("ntrcn")                                          # «текст»
+    time.sleep(1)
+    check("yt|текст|#b#" in user.title(), f"a form in Edge, 'yt', Tab, 'ntrcn': {user.title()!r}; sent {sent}")
     process.kill()
 
 
@@ -433,14 +377,9 @@ def main(program: str = "") -> None:
     subprocess.run(["powershell", "-NoProfile", "-Command", add_russian], check=False, timeout=90)
     for layout in (RU_LAYOUT, EN_LAYOUT):
         user.user32.LoadKeyboardLayoutW(layout, 0)
-    (app, sent), home = start_switcher(), folders()
+    sent, home = start_switcher(), folders()
     explorer(user, sent, home)
     report("Enter in Explorer")
-    for off, layout, keys in ((True, RU_LAYOUT, "ghbdtn"), (True, RU_LAYOUT, None), (False, RU_LAYOUT, "ghbdtn")):
-        app.controller.enabled = not off
-        enter_in_a_dialog(user, home, layout, keys, "Switcher is off" if off else "Switcher is on")
-    app.controller.enabled = True
-    report("Enter in a dialog")
     open_dialog(user, sent, home)
     report("an Open dialog")
     form(user, sent, home)

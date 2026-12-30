@@ -166,6 +166,15 @@ def test_the_name_of_the_next_file_is_not_touched(make_screen, word, layout):
     assert s.controller.history[0].delim == " " and len(s.controller.history) == 1
 
 
+@pytest.mark.parametrize("app", ["chrome", "msedge", "browser", "EXCEL"])
+def test_the_next_field_of_a_form_and_the_next_cell_are_not_touched(make_screen, app):
+    s = make_screen(layout=EN, app=app)
+    s.write("yt", EN)
+    s.text = "150"                                           # the next field, its text selected
+    s._event("press", "tab")
+    assert s.text == "150"
+
+
 def test_a_tab_typed_into_a_text_stays_in_it(make_screen):
     s = make_screen(layout=RU, app="notepad")
     s.write("превет", RU)

@@ -48,7 +48,6 @@ jobs:
           curl.exe -fsSL --retry 3 -o rf.zip https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Portable.zip
           Expand-Archive rf.zip -DestinationPath "$env:RUNNER_TEMP\rf"
       - name: F9 in RustyFiles
-        if: false
         shell: pwsh
         timeout-minutes: 6
         run: |
