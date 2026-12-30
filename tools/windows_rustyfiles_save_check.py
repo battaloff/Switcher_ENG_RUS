@@ -669,7 +669,7 @@ class Check:
             self.idle()
             time.sleep(0.5)
             if windows_own:
-                found = self.app.save_bar.system.folder(dialog)
+                found = self.panel.system.folder(dialog)
                 there, folder = self.windows_name(dialog), found and savebar.plan(*found, True).name
             else:
                 there, folder = self.name_in_the_box(dialog), self.title(dialog)
