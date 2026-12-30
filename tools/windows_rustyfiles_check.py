@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("SWITCHER_HOME", tempfile.mkdtemp(prefix="switcher-rustyfiles-"))
 F8, F9, SHIFT, ALT, UP = 0x77, 0x78, 0x10, 0x12, 0x26
+PRESSES = 20
 KEYUP, EXTENDED = 0x0002, 0x0001
 SETTINGS = """language = "ru-RU"
 auto_update = false
@@ -33,19 +34,23 @@ show_whats_new = false
 quick_setup_closed = true
 background_offered = true
 """
+# signs the folder like the shop's F8, or takes its signature off again
 F8_SCRIPT = """#NoEnv
 #NoTrayIcon
 #SingleInstance Force
+FileAppend, ready`n, {log}, UTF-8-RAW
 #IfWinActive ahk_exe rustyfiles.exe
 F8::
 hwnd := WinExist("A")
 path := SelectedInRustyFiles(hwnd, why)
-FileAppend, F8 %path%|%why%`n, {log}, UTF-8-RAW
-if (path = "")
-    return
-FileMoveDir, %path%, %path%     7 pl, R
-again := SelectAgainInRustyFiles(hwnd, path . "     7 pl")
-FileAppend, again %again%`n, {log}, UTF-8-RAW
+target := RegExReplace(path, "     7 pl$", "", signed)
+if (!signed)
+    target .= "     7 pl"
+if (path != "")
+    FileMoveDir, %path%, %target%, R
+failed := ErrorLevel
+again := path != "" && SelectAgainInRustyFiles(hwnd, target)
+FileAppend, pressed: %path%|%why%|%failed%|%again%`n, {log}, UTF-8-RAW
 return
 #IfWinActive
 """
@@ -213,19 +218,28 @@ def main(program: Path, out: Path, autohotkey: str = "") -> None:
             log, source = home / "f8.txt", home / "f8.ahk"
             source.write_text(F8_SCRIPT.replace("{log}", str(log))
                               + (ROOT / "tools" / "rustyfiles.ahk").read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+
+            def told() -> list[str]:
+                return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+            began = time.monotonic()
             script = subprocess.Popen([autohotkey, "/ErrorStdOut", str(source)])
-            time.sleep(1.5)
+            check(bool(until(told, 40)), f"the script is ready in {time.monotonic() - began:.1f} s")
             for where, order in (("on this disk", akvarel), ("on a network share", shared)):
-                in_front(show(order))
-                log.unlink(missing_ok=True)
-                key(F8)
-                until(lambda: log.exists() and "again" in log.read_text(encoding="utf-8"), 10)
-                say(f"     the script: {log.read_text(encoding='utf-8') if log.exists() else 'silent'!r}")
-                after = order.with_name(f"{order.name}     7 pl")
-                check(after.is_dir(), f"a script on F8 sees the folder and renames it, {where}")
-                check(f9()[1] == [str(after)], f"F9 right after F8 sees the renamed folder, {where}")
+                check(in_front(show(order)), f"RustyFiles is in front, {where}")
+                right, signed = 0, order.with_name(f"{order.name}     7 pl")
+                for press_no in range(PRESSES):
+                    before = len(told())
+                    key(F8)
+                    until(lambda before=before: len(told()) > before, 10)
+                    now = order if press_no % 2 else signed
+                    seen = f9()[1]
+                    right += now.is_dir() and seen == [str(now)]
+                    if seen != [str(now)]:
+                        say(f"     press {press_no + 1}: {told()[before:]}, F9 sees {seen}")
+                check(right == PRESSES, f"F8 renames the folder and F9 right after it sees the new one, {where}: "
+                                        f"{right} of {PRESSES}")
             picture("4 after F8")
-            renamed = renamed.with_name(f"{renamed.name}     7 pl")
 
         subprocess.run(["taskkill", "/F", "/IM", "rustyfiles.exe"], capture_output=True, check=False)
         until(lambda: not windows(), 10)
